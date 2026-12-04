@@ -1,7 +1,7 @@
 // The markup bench: video with timed markups and a clip range, and the still-photo editor.
-import { S, save, uid, fmtTime, fmtClock, nextCallout, safeName, shotsFor, esc } from './state.js';
-import { N, mediaUrl, fileUrl } from './native.js';
-import { drawAnns, drawAnn, hitAnn, drawStampAndMark, loadImage, renderPhoto } from './render.js';
+import { S, save, uid, fmtTime, fmtClock, nextCallout, safeName, shotsFor, esc, queueDrive } from './state.js';
+import { N, mediaUrl, fileUrl, onNative } from './native.js';
+import { drawAnns, drawAnn, hitAnn, drawStampAndMark, loadImage, renderPhoto, stampTemplate } from './render.js';
 
 const $ = id => document.getElementById(id);
 const FRAME = 1 / 30;
@@ -256,15 +256,48 @@ export function createEditor(ui) {
   $('clip-save').addEventListener('click', () => {
     if (E.clipIn == null || E.clipOut == null) { ui.toast('Set the clip start and end first'); return; }
     const v = E.video;
+    if (!v.unit) { ui.pickUnit('', u => { if (!u) return; v.unit = u; v.tagSrc = 'you'; save(); refresh(); ui.changed(); $('clip-save').click(); }); return; }
     v.clips = v.clips || [];
-    v.clips.push({ id: uid('c'), t0: +E.clipIn.toFixed(2), t1: +E.clipOut.toFixed(2), note: '', created: Date.now(), exported: false });
-    E.clipIn = E.clipOut = null; save(); timeline(); refreshClip();
-    ui.toast('Clip saved to the unit. It exports with its markups when you save the unit.');
-    ui.changed();
+    const units = Object.values(S.videos).filter(x => x.unit === v.unit).flatMap(x => x.clips || []);
+    const clip = { id: uid('c'), t0: +E.clipIn.toFixed(2), t1: +E.clipOut.toFixed(2), note: '', created: Date.now(), seq: units.reduce((m, c) => Math.max(m, c.seq || 0), 0) + 1 };
+    v.clips.push(clip);
+    E.clipIn = E.clipOut = null; save(); timeline(); refreshClip(); ui.changed();
+    exportClip(v, clip);
+  });
+
+  async function exportClip(v, clip) {
+    const lab = (v.anns || []).filter(a => a.type === 'text' && a.t1 >= clip.t0 && a.t0 <= clip.t1).map(a => a.text)[0]
+      || (v.anns || []).filter(a => a.type === 'callout' && a.desc && a.t1 >= clip.t0 && a.t0 <= clip.t1).map(a => a.desc)[0] || '';
+    clip.name = `Unit${v.unit}_clip${String(clip.seq).padStart(2, '0')}${lab ? '_' + safeName(lab) : ''}.mp4`;
+    clip.status = 'exporting'; clip.pct = 0; refreshClip();
+    ui.toast('Cutting ' + clip.name + ' in the background');
+    try {
+      const r = await N.exportClip({
+        id: clip.id, uri: v.uri, t0: clip.t0, t1: clip.t1, width: v.w || vid.videoWidth, height: v.h || vid.videoHeight, fps: 30,
+        anns: (v.anns || []).filter(a => a.t1 >= clip.t0 && a.t0 <= clip.t1), unit: v.unit, startMs: v.start,
+        corner: S.settings.wmCorner, logo: S.settings.stamp.logo, dateOn: S.settings.stamp.date, stamp: stampTemplate(v.unit, v.location),
+      });
+      clip.rel = r.rel; clip.status = 'done';
+      const folders = ['Stack ' + (+String(v.unit).slice(-2)), 'Unit ' + v.unit];
+      if (S.settings.output) {
+        try { await N.exportFile(S.settings.output.tree, folders, clip.name, clip.rel, 'video/mp4'); clip.exported = true; }
+        catch (e) { ui.toast('Clip made, but not saved to your folder: ' + e.message); }
+      }
+      try { clip.queued = await queueDrive(clip.rel, clip.name, 'video/mp4', folders); } catch (e) {}
+      ui.toast(clip.name + ' is ready');
+    } catch (e) { clip.status = 'failed'; clip.error = e.message; ui.toast('Clip failed: ' + e.message); }
+    save(); refreshClip(); ui.changed();
+  }
+  onNative('clip', p => {
+    const c = E.video && (E.video.clips || []).find(x => x.id === p.id);
+    if (c) { c.pct = p.pct; refreshClip(); }
   });
   function refreshClip() {
     const has = E.clipIn != null;
-    $('clip-info').textContent = has ? `Clip ${fmtTime(E.clipIn)} – ${E.clipOut == null ? '…' : fmtTime(E.clipOut)}` : (E.video && E.video.clips && E.video.clips.length ? E.video.clips.length + ' clip' + (E.video.clips.length > 1 ? 's' : '') + ' saved' : '');
+    const busy = E.video && (E.video.clips || []).find(c => c.status === 'exporting');
+    $('clip-info').textContent = has ? `Clip ${fmtTime(E.clipIn)} – ${E.clipOut == null ? '…' : fmtTime(E.clipOut)}`
+      : busy ? `Cutting clip… ${busy.pct || 0}%`
+      : (E.video && E.video.clips && E.video.clips.length ? E.video.clips.length + ' clip' + (E.video.clips.length > 1 ? 's' : '') + ' saved' : '');
   }
 
   // ----- grab a photo -----
@@ -283,6 +316,7 @@ export function createEditor(ui) {
       const shot = { id, unit, videoId: E.video.id, t, takenAt: E.video.start + t * 1000, raw: r.file, w: r.w, h: r.h, anns: carried, note: '', seq, created: Date.now(), saved: false };
       S.shots[id] = shot; save(); ui.changed();
       await openPhoto(shot);
+      noteFromAudio(shot, true);
     } catch (e) { ui.toast('Could not grab that frame: ' + e.message); }
     finally { $('tp-grab').disabled = false; }
   }
@@ -296,6 +330,23 @@ export function createEditor(ui) {
     $('ed-note').value = shot.note || '';
     refresh(); layout();
   }
+
+  async function noteFromAudio(shot, quiet) {
+    const v = S.videos[shot.videoId];
+    if (!v || !N.speechReady()) { if (!quiet) ui.toast('Download the speech model in Settings first'); return; }
+    $('ph-audio').textContent = 'Listening…';
+    try {
+      const r = await N.transcribe(v.uri, Math.max(0, (shot.t - 6) * 1000), (shot.t + 3) * 1000);
+      const text = (r && r.text || '').trim();
+      if (text && (!shot.note || !quiet)) {
+        shot.note = text.charAt(0).toUpperCase() + text.slice(1);
+        if (E.shot === shot) $('ed-note').value = shot.note;
+        save();
+      } else if (!text && !quiet) ui.toast('Nothing said around that moment');
+    } catch (e) { if (!quiet) ui.toast(e.message); }
+    finally { $('ph-audio').textContent = 'Note from video audio'; }
+  }
+  $('ph-audio').addEventListener('click', () => E.shot && noteFromAudio(E.shot, false));
 
   $('ph-mic').addEventListener('click', async () => {
     try { const t = await N.dictate(); if (t) { $('ed-note').value = ($('ed-note').value ? $('ed-note').value + ' ' : '') + t; E.shot.note = $('ed-note').value; save(); } }
@@ -336,6 +387,7 @@ export function createEditor(ui) {
         shot.exported = true;
       } catch (e) { ui.toast('Saved in the app, but not to your folder: ' + e.message); }
     }
+    try { shot.queued = await queueDrive(shot.final, shot.name, 'image/jpeg', ['Stack ' + (+String(shot.unit).slice(-2)), 'Unit ' + shot.unit]); } catch (e) { ui.toast('Not queued for Drive: ' + e.message); }
     save(); ui.changed();
   }
 

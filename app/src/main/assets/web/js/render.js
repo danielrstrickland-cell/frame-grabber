@@ -98,6 +98,16 @@ export function stampText(unit, when, gps) {
   return parts.join('  ·  ');
 }
 
+/** Same stamp with {time} where the clock goes, for clips (the time ticks with the video). */
+export function stampTemplate(unit, gps) {
+  const st = S.settings.stamp, parts = ['La Palma'];
+  if (st.unit && unit) parts.push('Unit ' + unit);
+  if (st.stack && unit && String(unit).length > 2) parts.push('Stack ' + (+String(unit).slice(-2)));
+  if (st.date) parts.push('{time}');
+  if (st.gps && gps) parts.push(gps);
+  return parts.join('  ·  ');
+}
+
 export function drawStampAndMark(g, W, H, unit, when, gps) {
   const corner = S.settings.wmCorner || 'tr';
   const fs = Math.max(12, Math.round(H / 38));

@@ -24,6 +24,7 @@ function fresh() {
       wifiOnly: true,
       groupGapMin: 10,
       color: '#e3262b',
+      drive: { accounts: [], active: '', root: null },
     },
     stackMap: Object.fromEntries(Object.entries(SEED_STACKS).map(([d, s]) => [d, { stacks: s, seeded: true }])),
     units,
@@ -40,17 +41,37 @@ export function loadState() {
     if (raw) {
       const s = JSON.parse(raw);
       const f = fresh();
-      S = { ...f, ...s, settings: { ...f.settings, ...(s.settings || {}), stamp: { ...f.settings.stamp, ...((s.settings || {}).stamp || {}) } } };
+      S = { ...f, ...s, settings: { ...f.settings, ...(s.settings || {}), stamp: { ...f.settings.stamp, ...((s.settings || {}).stamp || {}) }, drive: { ...f.settings.drive, ...((s.settings || {}).drive || {}) } } };
     }
   } catch (e) { console.error('state', e); }
   return S;
 }
 
 let saveTimer = null;
+let backupTimer = null, lastBackup = 0;
 export function save(now) {
   clearTimeout(saveTimer);
-  const go = () => N.saveState(JSON.stringify(S));
+  const go = () => {
+    const json = JSON.stringify(S);
+    N.saveState(json);
+    // a copy in the tablet folder, so an uninstall or a new tablet loses nothing
+    if (S.settings.output && !backupTimer) {
+      backupTimer = setTimeout(() => {
+        backupTimer = null; lastBackup = Date.now();
+        N.backupState(S.settings.output.tree, JSON.stringify(S)).catch(() => {});
+      }, Math.max(5000, 120000 - (Date.now() - lastBackup)));
+    }
+  };
   if (now) go(); else saveTimer = setTimeout(go, 400);
+}
+
+export function replaceState(obj) { S = obj; }
+
+/** Queue a saved app file for Drive, into Stack N / Unit NNN under the chosen Drive folder. */
+export function queueDrive(rel, name, mime, folders) {
+  const d = S.settings.drive;
+  if (!d.root) return Promise.resolve(false);
+  return N.queueUpload({ rel, name, mime, folders, root: d.root.id, account: d.root.account || d.active }).then(() => true);
 }
 
 export const uid = p => (p || '') + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);

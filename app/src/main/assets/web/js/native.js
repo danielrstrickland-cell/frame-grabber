@@ -62,7 +62,23 @@ export const N = {
   printFile: (rel, title) => hasNative ? window.Native.printFile(rel, title) : console.log('print', rel),
   openFile: (rel, mime) => hasNative ? window.Native.openFile(rel, mime) : console.log('open', rel),
   dictate: () => call('dictate'),
+  driveSignIn: email => call('driveSignIn', email || ''),
+  driveFolders: (email, parent) => call('driveFolders', email || '', parent || ''),
+  queueUpload: item => call('queueUpload', JSON.stringify(item)),
+  uploadStatus: () => { try { return JSON.parse(hasNative ? window.Native.uploadStatus() : JSON.stringify(mockQueue)); } catch (e) { return {}; } },
+  retryUploads: () => hasNative ? window.Native.retryUploads() : null,
+  setWifiOnly: on => hasNative ? window.Native.setWifiOnly(!!on) : null,
+  zipOriginals: job => call('zipOriginals', JSON.stringify(job)),
+  backupState: (tree, json) => call('backupState', tree, json),
+  readBackup: tree => call('readBackup', tree),
+  scanTag: (uri, durMs, valid) => call('scanTag', uri, durMs, JSON.stringify(valid || [])),
+  speechReady: () => hasNative ? window.Native.speechReady() : mockSpeech,
+  downloadSpeech: () => call('downloadSpeech'),
+  transcribe: (uri, startMs, endMs) => call('transcribe', uri, startMs, endMs),
+  exportClip: job => call('exportClip', JSON.stringify(job)),
 };
+let mockSpeech = false;
+const mockQueue = { waiting: 0, failed: 0, wifi: 0, done: 0 };
 
 // ---------- browser mock ----------
 const mockFiles = {};
@@ -100,4 +116,14 @@ const mock = {
   unitPdf(id, j) { done(id, 'pdf/mock.pdf', 300); },
   qrSheet(id) { done(id, 'pdf/qr.pdf'); },
   dictate(id) { done(id, 'Hairline crack at slab edge by the left post', 500); },
+  driveSignIn(id, email) { done(id, { email: email || 'you@gmail.com' }, 400); },
+  driveFolders(id, email, parent) { done(id, parent ? [{ id: 'f3', name: 'Stack 6' }, { id: 'f4', name: 'Stack 7' }] : [{ id: 'f1', name: 'La Palma Field App Backups' }, { id: 'f2', name: 'Pre-existing conditions (videos and photos)' }]); },
+  queueUpload(id) { mockQueue.waiting++; done(id, 'q1'); },
+  zipOriginals(id) { done(id, { size: 123, queued: true }, 800); },
+  backupState(id) { done(id, true); },
+  readBackup(id) { done(id, null); },
+  scanTag(id, uri) { done(id, uri.endsWith('#0') ? { unit: '406', src: 'qr' } : uri.endsWith('#3') ? { unit: '409', src: 'ocr' } : {}, 300); },
+  downloadSpeech(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('speech', { pct: p }), 200 * (i + 1))); setTimeout(() => { mockSpeech = true; window.__nativeCb(id, true, true); }, 900); },
+  transcribe(id, uri, s, e) { done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
+  exportClip(id, job) { [30, 70].forEach((p, i) => setTimeout(() => window.__nativeEvent('clip', { pct: p }), 200 * (i + 1))); done(id, { rel: 'clips/' + JSON.parse(job).id + '.mp4', size: 1 }, 800); },
 };

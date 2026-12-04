@@ -1,4 +1,4 @@
-import { S, loadState, save, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf } from './state.js';
+import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf } from './state.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
 
@@ -133,8 +133,10 @@ function renderUnitCard() {
       <button data-a="videos">${vids.length ? 'Open its videos' : 'Find its videos'}</button>
       <button data-a="pdf" class="go">Make PDF report</button>
       ${meta.pdf ? `<button data-a="openpdf">Open last PDF</button>` : ''}
+      ${vids.length ? `<button data-a="zip">${meta.zippedAt ? 'Zip originals again' : 'Zip original videos'}</button>` : ''}
       <button data-a="done">${st === 'done' ? 'Mark not done' : 'Mark unit done'}</button>
     </div>
+    ${meta.zippedAt ? `<p class="small muted">Originals zipped ${esc(fmtDate(meta.zippedAt))}${meta.zipWhere ? ' · ' + esc(meta.zipWhere) : ''}</p>` : ''}
     ${meta.pdfAt ? `<p class="small muted">Last PDF ${esc(fmtDate(meta.pdfAt))}${meta.pdfExported ? ', saved to your folder' : ''}</p>` : ''}
   </div>`;
 }
@@ -147,7 +149,34 @@ $('b-unit').addEventListener('click', async e => {
   if (a === 'done') { const m = unitMeta(u); m.done = !m.done; if (!m.done) delete m.doneNote; save(); ui.changed(); }
   if (a === 'openpdf') N.openFile(S.units[u].pdf, 'application/pdf');
   if (a === 'pdf') makePdf(u, b);
+  if (a === 'zip') zipOriginals(u, b);
 });
+
+const ZIP_MODES = { 'drive-unit': 'Drive, in the unit folder', 'drive-archive': 'Drive, in an Originals folder', 'sd': 'Tablet folder only' };
+async function zipOriginals(u, btn) {
+  const vids = videosFor(u);
+  const mode = S.settings.zipMode || 'drive-unit';
+  const toDrive = mode !== 'sd' && S.settings.drive.root;
+  if (mode !== 'sd' && !S.settings.drive.root) { ui.toast('Pick your Drive folder in Settings first, or switch the originals zip to tablet only'); return; }
+  if (mode === 'sd' && !S.settings.output) { ui.toast('Pick the tablet folder in Settings first'); return; }
+  const folders = mode === 'drive-archive' ? ['Originals'] : ['Stack ' + stackOf(u), 'Unit ' + u];
+  btn.disabled = true; btn.textContent = 'Zipping…';
+  const off = onZip(p => { btn.textContent = `Zipping ${p.done} of ${p.of}…`; });
+  try {
+    const r = await N.zipOriginals({
+      videos: vids.map(v => ({ uri: v.uri, name: v.name })), zipName: `Unit${u}_originals.zip`,
+      outTree: S.settings.output ? S.settings.output.tree : '', folders,
+      upload: toDrive ? { root: S.settings.drive.root.id, account: S.settings.drive.root.account || S.settings.drive.active, folders } : null,
+    });
+    const m = unitMeta(u); m.zippedAt = Date.now(); m.zipWhere = ZIP_MODES[mode];
+    save(); ui.changed(); uploadPill();
+    ui.toast(r && r.queued ? 'Zip made, uploading to Drive' : 'Zip saved on the tablet');
+  } catch (e) { ui.toast('Could not zip: ' + e.message); }
+  finally { off(); btn.disabled = false; renderUnitCard(); }
+}
+let zipListener = null;
+onNative('zip', p => { if (zipListener) zipListener(p); });
+const onZip = fn => { zipListener = fn; return () => { zipListener = null; }; };
 
 async function makePdf(u, btn) {
   const shots = shotsFor(u);
@@ -171,7 +200,8 @@ async function makePdf(u, btn) {
       try { await N.exportFile(S.settings.output.tree, ['Stack ' + stackOf(u), 'Unit ' + u], `Unit${u}_PreExisting.pdf`, rel, 'application/pdf'); m.pdfExported = true; }
       catch (e) { ui.toast('PDF made, but not saved to your folder: ' + e.message); }
     }
-    save(); ui.changed();
+    try { m.pdfQueued = await queueDrive(rel, `Unit${u}_PreExisting.pdf`, 'application/pdf', ['Stack ' + stackOf(u), 'Unit ' + u]); } catch (e) { ui.toast('PDF not queued for Drive: ' + e.message); }
+    save(); ui.changed(); uploadPill();
     ui.toast('PDF ready for Unit ' + u);
     N.openFile(rel, 'application/pdf');
   } catch (e) { ui.toast('Could not make the PDF: ' + e.message); }
@@ -215,19 +245,25 @@ const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^
 
 async function readQr(list, quiet) {
   const btn = $('qr-read'); let found = 0;
+  const valid = knownUnits().map(u => u.unit);
+  const speech = N.speechReady();
   for (let i = 0; i < list.length; i++) {
     const v = list[i];
     btn.textContent = `Reading ${i + 1} of ${list.length}…`;
     try {
-      const u = await N.scanQr(v.uri, v.duration || 0);
+      const r = await N.scanTag(v.uri, v.duration || 0, valid);
       v.qr = true;
-      if (u) { v.unit = String(u).replace(/\D/g, ''); v.tagSrc = 'qr'; found++; }
+      if (r && r.unit) { v.unit = String(r.unit).replace(/\D/g, ''); v.tagSrc = r.src === 'ocr' ? 'ocr' : 'qr'; found++; }
+      else if (speech) {
+        const t = await N.transcribe(v.uri, 0, Math.min(15000, v.duration || 15000));
+        if (t && t.unit) { v.unit = t.unit; v.tagSrc = 'voice'; found++; }
+      }
     } catch (e) { v.qr = true; }
     renderVideos();
   }
-  btn.textContent = 'Read QR tags';
+  btn.textContent = 'Read unit tags';
   regroup(); save(); ui.changed();
-  if (!quiet || found) ui.toast(`Read ${found} unit tag${found === 1 ? '' : 's'} from QR cards`);
+  if (!quiet || found) ui.toast(`Read ${found} unit tag${found === 1 ? '' : 's'}`);
 }
 $('qr-read').addEventListener('click', () => {
   const list = Object.values(S.videos).filter(v => v.tagSrc !== 'you');
@@ -285,7 +321,8 @@ function renderVideos() {
     return `<div class="vgroup">${u ? 'Unit ' + esc(u) : 'No unit yet'}<span class="muted">${groups[u].length} video${groups[u].length > 1 ? 's' : ''}</span></div>` +
       groups[u].map(v => {
         const sep = lastG !== null && v.group !== lastG ? '<div class="gsep"></div>' : ''; lastG = v.group;
-        const tag = v.unit ? `${esc(v.unit)}<small>${v.tagSrc === 'qr' ? 'QR card' : v.tagSrc === 'group' ? 'same group' : 'set by you'}</small>` : 'Set unit';
+        const SRC = { qr: 'QR card', ocr: 'written number', voice: 'spoken', group: 'same group', you: 'set by you' };
+        const tag = v.unit ? `${esc(v.unit)}<small>${SRC[v.tagSrc] || 'set by you'}</small>` : 'Set unit';
         const n = (v.anns || []).length, c = (v.clips || []).length, p = Object.values(S.shots).filter(s => s.videoId === v.id).length;
         return `${sep}<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span><button class="chip${v.unit ? '' : ' none'}" data-unit="${esc(v.id)}">${tag}</button>
           <span class="m">${esc(fmtDate(v.start))} · ${fmtClock((v.duration || 0) / 1000)} · ${esc(v.folder || '')}${n || p || c ? ` · ${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}, ${c} clip${c === 1 ? '' : 's'}` : ''}</span></div>`;
@@ -307,6 +344,7 @@ $('vid-list').addEventListener('click', e => {
 
 // ---------- settings ----------
 function renderSettings() {
+  setTimeout(uploadPill, 0);
   const st = S.settings, tog = (k, on) => `<button class="tog${on ? ' on' : ''}" data-stamp="${k}" aria-label="${k}"></button>`;
   const corners = { tl: 'Top left', tr: 'Top right', bl: 'Bottom left', br: 'Bottom right' };
   $('settings').innerHTML = `
@@ -318,6 +356,21 @@ function renderSettings() {
   <div class="card"><h3>Where photos and PDFs go on the tablet</h3>
     <p class="muted small">Saved as Stack N › Unit NNN inside this folder.</p>
     <div class="bar"><span class="grow">${st.output ? esc(st.output.name) : '<span class="muted">Not set. Photos stay inside the app until you pick one.</span>'}</span><button id="s-out">${st.output ? 'Change' : 'Pick folder'}</button></div>
+  </div>
+  <div class="card"><h3>Google Drive</h3>
+    <p class="muted small">Saved photos, PDFs and zips go to Stack N › Unit NNN inside this Drive folder. Uploads wait for a connection and pick back up on their own.</p>
+    <div class="row wrap">${(st.drive.accounts || []).map(a => `<button class="chip${a === st.drive.active ? ' on' : ''}" data-acct="${esc(a)}">${esc(a)}</button>`).join('')}<button id="s-addacct">${st.drive.accounts.length ? 'Add account' : 'Sign in to Google'}</button></div>
+    <div class="bar"><span class="grow">${st.drive.root ? 'Folder: <b>' + esc(st.drive.root.name) + '</b> <span class="muted small">(' + esc(st.drive.root.account || '') + ')</span>' : '<span class="muted">No Drive folder picked yet</span>'}</span>${st.drive.active ? '<button id="s-droot">' + (st.drive.root ? 'Change folder' : 'Pick folder') + '</button>' : ''}</div>
+    <div class="sw"><span>Big files (zips) only on Wi-Fi</span><button class="tog${st.wifiOnly ? ' on' : ''}" id="s-wifi" aria-label="Wi-Fi only"></button></div>
+    <div class="bar"><span class="grow muted small" id="s-queue"></span><button id="s-retry">Retry uploads</button></div>
+  </div>
+  <div class="card"><h3>Speech from the videos</h3>
+    <p class="muted small">Turns what you say in a video into the photo's note, and picks up "unit four oh six" at the start of a clip. Runs on the tablet, offline, after a one-time 40 MB download.</p>
+    ${N.speechReady() ? '<p><b>Ready</b></p>' : '<button id="s-speech">Download speech model</button> <span class="muted small" id="s-speech-pct"></span>'}
+  </div>
+  <div class="card"><h3>Original videos zip</h3>
+    <p class="muted small">Where "Zip original videos" on a unit puts the zip. A copy also stays in the tablet folder when one is set.</p>
+    <div class="row wrap">${Object.entries(ZIP_MODES).map(([k, l]) => `<button data-zip="${k}" class="${(st.zipMode || 'drive-unit') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
   </div>
   <div class="card"><h3>Stamp on photos and clips</h3>
     <div class="sw"><span>Date and time</span>${tog('date', st.stamp.date)}</div>
@@ -335,6 +388,10 @@ function renderSettings() {
     <p class="muted small">Hold one up to the camera for a second at the start of each video.</p>
     <button id="s-qr">Print QR cards for every known unit</button>
   </div>
+  <div class="card"><h3>Backup</h3>
+    <p class="muted small">Your tags, markups and notes are copied to “Frame Grabber backup” in the tablet folder every couple of minutes.</p>
+    ${S.settings.output ? '<button id="s-restore">Restore from that backup</button>' : '<p class="muted small">Pick a tablet folder above to turn this on.</p>'}
+  </div>
   <div class="card"><h3>About</h3><p class="muted small">Frame Grabber ${esc(nativeInfo().version || '')}${isTablet ? '' : ' (browser preview)'}</p></div>`;
 }
 $('settings').addEventListener('change', e => {
@@ -350,6 +407,33 @@ $('settings').addEventListener('click', async e => {
   if (b.dataset.stamp) { S.settings.stamp[b.dataset.stamp] = !S.settings.stamp[b.dataset.stamp]; save(); renderSettings(); }
   if (b.dataset.corner) { S.settings.wmCorner = b.dataset.corner; save(); renderSettings(); }
   if (b.id === 's-qr') $('b-qr').click();
+  if (b.dataset.zip) { S.settings.zipMode = b.dataset.zip; save(); renderSettings(); }
+  if (b.id === 's-speech') {
+    b.disabled = true; b.textContent = 'Downloading…';
+    try { await N.downloadSpeech(); ui.toast('Speech model ready'); } catch (x) { ui.toast('Download failed: ' + x.message); }
+    renderSettings();
+  }
+  if (b.id === 's-wifi') { S.settings.wifiOnly = !S.settings.wifiOnly; N.setWifiOnly(S.settings.wifiOnly); save(); renderSettings(); }
+  if (b.id === 's-retry') { N.retryUploads(); ui.toast('Retrying uploads'); setTimeout(uploadPill, 1500); }
+  if (b.dataset.acct) { S.settings.drive.active = b.dataset.acct; save(); renderSettings(); }
+  if (b.id === 's-addacct') {
+    try {
+      const r = await N.driveSignIn('');
+      const d = S.settings.drive;
+      if (r && r.email) { if (!d.accounts.includes(r.email)) d.accounts.push(r.email); d.active = r.email; save(); renderSettings(); ui.toast('Signed in as ' + r.email); }
+    } catch (x) { ui.toast(x.message); }
+  }
+  if (b.id === 's-droot') driveBrowse([{ id: '', name: 'My Drive' }]);
+  if (b.id === 's-restore') {
+    try {
+      const raw = await N.readBackup(S.settings.output.tree);
+      if (!raw) { ui.toast('No backup found in that folder'); return; }
+      const obj = JSON.parse(raw);
+      confirmBox('Restore the backup?', `It has ${Object.keys(obj.videos || {}).length} videos and ${Object.keys(obj.shots || {}).length} photos. What's in the app now gets replaced.`, 'Restore', () => {
+        replaceState(obj); save(true); ui.toast('Restored'); renderSettings(); ui.changed();
+      });
+    } catch (x) { ui.toast('Could not read the backup: ' + x.message); }
+  }
   if (b.id === 's-out') {
     try {
       const tree = await N.pickFolder('output'); if (!tree) return;
@@ -359,10 +443,47 @@ $('settings').addEventListener('click', async e => {
   }
 });
 
+async function driveBrowse(path) {
+  const d = S.settings.drive, here = path[path.length - 1];
+  modal(`<h3>Pick the Drive folder</h3><p>Pick the folder that holds (or will hold) the Stack folders. Account: ${esc(d.active)}</p>
+    <p class="small">${esc(path.map(p => p.name).join(' › '))}</p><div class="flist" id="dfl"><p>Loading…</p></div>
+    <div class="bar">${path.length > 1 ? '<button data-up>Up</button>' : ''}<span class="grow"></span><button data-x>Cancel</button>${here.id ? '<button class="go" data-use>Use this folder</button>' : ''}</div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) { closeModal(); return; }
+    if ('up' in b.dataset) { driveBrowse(path.slice(0, -1)); return; }
+    if ('use' in b.dataset) { d.root = { id: here.id, name: here.name, account: d.active }; save(); closeModal(); renderSettings(); ui.toast('Drive folder set'); return; }
+    if (b.dataset.i != null) driveBrowse(path.concat([list[+b.dataset.i]]));
+  });
+  let list = [];
+  try {
+    list = await N.driveFolders(d.active, here.id);
+    $('dfl').innerHTML = list.length ? list.map((f, i) => `<button data-i="${i}"><span>▸ ${esc(f.name)}</span></button>`).join('') : '<p>No folders in here.</p>';
+  } catch (e) { $('dfl').textContent = 'Could not open Drive: ' + e.message; }
+}
+
+let pillTimer = null;
+function uploadPill() {
+  const q = N.uploadStatus();
+  const n = (q.waiting || 0) + (q.wifi || 0), f = q.failed || 0;
+  let t = '';
+  if (q.needsSignIn) t = 'Drive needs sign-in';
+  else if (n) t = `${n} upload${n > 1 ? 's' : ''} waiting${q.wifi ? ' (some for Wi-Fi)' : ''}`;
+  if (f) t += (t ? ', ' : '') + `${f} failed`;
+  const el = $('s-queue'); if (el) el.textContent = t || 'All uploads done';
+  $('top-up').textContent = t; $('top-up').hidden = !t;
+  clearTimeout(pillTimer);
+  if (n || q.needsSignIn) pillTimer = setTimeout(uploadPill, 5000);
+}
+$('top-up').addEventListener('click', () => ui.showView('settings'));
+
+onNative('speech', p => { const el = $('s-speech-pct'); if (el) el.textContent = p.pct + '%'; });
+
 // ---------- start ----------
 const editor = createEditor(ui);
 onNative('resume', () => { if (S.settings.sources.length) rescan(true); });
 onNative('pause', () => save(true));
 stats();
 ui.showView('building');
+uploadPill();
+N.setWifiOnly(S.settings.wifiOnly);
 if (S.settings.sources.length) setTimeout(() => rescan(true), 800);

@@ -15,6 +15,18 @@ import com.google.zxing.qrcode.QRCodeReader;
 
 import org.json.JSONObject;
 
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.text.SimpleDateFormat;
@@ -118,6 +130,39 @@ public final class Media {
             try { r.release(); } catch (Exception ignored) {}
         }
         return null;
+    }
+
+
+    /** QR first; if no QR shows up, reads written numbers (a card, tape, a door plate) that match a known unit. */
+    public static JSONObject scanTag(Context ctx, Uri uri, long durationMs, Set<String> valid) throws Exception {
+        JSONObject o = new JSONObject();
+        String qr = scanQr(ctx, uri, durationMs);
+        if (qr != null) { o.put("unit", qr); o.put("src", "qr"); return o; }
+        if (valid == null || valid.isEmpty()) return o;
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        TextRecognizer rec = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
+        Pattern num = Pattern.compile("(?<!\\d)(\\d{3,4})(?!\\d)");
+        try {
+            r.setDataSource(ctx, uri);
+            long[] times = {500, 1200, 2000, 3000, 4200, 5500, 7000};
+            for (long t : times) {
+                if (durationMs > 0 && t > durationMs) break;
+                Bitmap b = r.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1600, 1600);
+                if (b == null) continue;
+                Text text = Tasks.await(rec.process(InputImage.fromBitmap(b, 0)), 20, TimeUnit.SECONDS);
+                b.recycle();
+                String all = text.getText().replace('O', '0').replace('o', '0');
+                Matcher m = num.matcher(all);
+                while (m.find()) {
+                    String n = m.group(1);
+                    if (valid.contains(n)) { o.put("unit", n); o.put("src", "ocr"); return o; }
+                }
+            }
+        } finally {
+            try { r.release(); } catch (Exception ignored) {}
+            rec.close();
+        }
+        return o;
     }
 
     private static String decode(QRCodeReader reader, Bitmap b, Map<DecodeHintType, Object> hints) {

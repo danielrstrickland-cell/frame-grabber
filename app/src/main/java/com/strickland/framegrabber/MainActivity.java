@@ -82,6 +82,10 @@ public class MainActivity extends Activity {
         web.addJavascriptInterface(bridge, "Native");
         setContentView(web);
         web.loadUrl("http://127.0.0.1:" + server.port() + "/app/index.html");
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 5);
+        }
+        UploadQueue.kick(this);
     }
 
     @Override protected void onResume() {
@@ -128,6 +132,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Shows a Google screen (account picker or consent) and maps its result. A mapper may answer later itself by returning "__async__". */
+    void startSender(android.app.PendingIntent pi, String cb, ResultMapper mapper) {
+        int req = nextReq++;
+        pendingCb.put(req, cb);
+        pendingMap.put(req, mapper);
+        try {
+            startIntentSenderForResult(pi.getIntentSender(), req, null, 0, 0, 0);
+        } catch (Exception e) {
+            pendingCb.remove(req);
+            pendingMap.remove(req);
+            reply(cb, false, JSONObject.quote("Could not open Google sign-in"));
+        }
+    }
+
+    void event(String name, String json) {
+        runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__nativeEvent&&window.__nativeEvent(" + JSONObject.quote(name) + "," + json + ")", null); });
+    }
+
     void pickTree(String cb) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -149,6 +171,7 @@ public class MainActivity extends Activity {
         if (cb == null || m == null) return;
         try {
             String r = m.map(code, data);
+            if ("__async__".equals(r)) return;
             reply(cb, true, r == null ? "null" : r);
         } catch (Exception e) {
             reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage())));

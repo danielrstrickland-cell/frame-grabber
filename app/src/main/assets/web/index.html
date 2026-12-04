@@ -8,7 +8,7 @@
 </head>
 <body>
 <header id="top">
-  <div class="brand"><span class="dr">DR</span><b>La Palma</b><span class="muted" id="top-stats"></span></div>
+  <div class="brand"><span class="dr">DR</span><b>La Palma</b><span class="muted" id="top-stats"></span><button id="top-up" class="chip" hidden></button></div>
   <nav id="tabs">
     <button data-view="building" class="on">Building</button>
     <button data-view="videos">Videos <span class="badge" id="badge-untagged" hidden></span></button>
@@ -42,7 +42,7 @@
     </div>
     <div class="bar">
       <span id="vid-filter" class="muted grow"></span>
-      <button id="qr-read">Read QR tags</button>
+      <button id="qr-read">Read unit tags</button>
     </div>
     <div id="vid-list"></div>
   </section>
@@ -77,6 +77,7 @@
         <div id="ed-photo" hidden>
           <div class="bar tight">
             <textarea id="ed-note" rows="2" class="grow" placeholder="Note for this photo (goes under it in the PDF)"></textarea>
+            <button id="ph-audio">Note from video audio</button>
             <button id="ph-mic">Speak note</button>
           </div>
           <div class="bar tight">

@@ -24,6 +24,7 @@ android {
         targetSdk 35
         versionCode runNumber
         versionName "1.0.${runNumber}"
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
 
     signingConfigs {
@@ -54,4 +55,14 @@ android {
 
 dependencies {
     implementation 'com.google.zxing:core:3.5.3'
+    implementation 'com.google.android.gms:play-services-auth:21.2.0'
+    // clips with burned-in markups
+    implementation 'androidx.media3:media3-transformer:1.4.1'
+    implementation 'androidx.media3:media3-effect:1.4.1'
+    implementation 'androidx.media3:media3-common:1.4.1'
+    // reading handwritten unit numbers, on the tablet
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    // offline speech-to-text of the videos' audio
+    implementation 'net.java.dev.jna:jna:5.13.0@aar'
+    implementation 'com.alphacephei:vosk-android:0.3.47@aar'
 }

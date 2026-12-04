@@ -207,6 +207,213 @@ public class Bridge {
         });
     }
 
+
+    // ---------- Google Drive ----------
+    /** Signs in (account picker and consent when needed) and returns {email}. Empty email = pick an account. */
+    @JavascriptInterface public void driveSignIn(String cb, String email) {
+        io.execute(() -> signIn(cb, email, true));
+    }
+
+    private void signIn(String cb, String email, boolean allowUi) {
+        try {
+            String token = Drive.token(act, email);
+            JSONObject o = new JSONObject();
+            o.put("email", Drive.email(token));
+            act.reply(cb, true, o.toString());
+        } catch (Drive.NeedsUser nu) {
+            if (!allowUi) { act.reply(cb, false, JSONObject.quote("Google sign-in was not finished")); return; }
+            act.runOnUiThread(() -> act.startSender(nu.intent, cb, (code, data) -> {
+                if (code != android.app.Activity.RESULT_OK) throw new Exception("Sign-in cancelled");
+                String picked = null;
+                try {
+                    com.google.android.gms.auth.api.identity.AuthorizationResult r =
+                            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(act).getAuthorizationResultFromIntent(data);
+                    if (r.getAccessToken() != null) {
+                        final String tok = r.getAccessToken();
+                        io.execute(() -> {
+                            try { JSONObject o = new JSONObject(); o.put("email", Drive.email(tok)); act.reply(cb, true, o.toString()); }
+                            catch (Exception e) { act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage()))); }
+                        });
+                        return "__async__";
+                    }
+                } catch (Exception ignored) {}
+                io.execute(() -> signIn(cb, email, false));
+                return "__async__";
+            }));
+        } catch (Exception e) {
+            act.reply(cb, false, JSONObject.quote(e.getMessage() == null ? e.toString() : e.getMessage()));
+        }
+    }
+
+    @JavascriptInterface public void driveFolders(String cb, String email, String parent) {
+        bg(io, cb, () -> {
+            JSONArray f = Drive.folders(Drive.token(act, email), parent);
+            return f == null ? new JSONArray() : f;
+        });
+    }
+
+    @JavascriptInterface public void queueUpload(String cb, String json) {
+        bg(io, cb, () -> {
+            JSONObject it = new JSONObject(json);
+            if (!it.has("id")) it.put("id", java.util.UUID.randomUUID().toString());
+            if (it.has("rel") && !it.has("size")) it.put("size", new File(files(), it.getString("rel")).length());
+            UploadQueue.add(act, it);
+            return it.getString("id");
+        });
+    }
+
+    @JavascriptInterface public String uploadStatus() { return UploadQueue.summary(act).toString(); }
+
+    @JavascriptInterface public void retryUploads() { UploadQueue.retryFailed(act); }
+
+    @JavascriptInterface public void setWifiOnly(boolean on) {
+        act.getSharedPreferences("fg", 0).edit().putBoolean("wifiOnly", on).apply();
+        UploadQueue.kick(act);
+    }
+
+    // ---------- originals zip ----------
+    /**
+     * {videos:[{uri,name}], zipName, outTree?, folders[], upload?:{root,account,folders[]}}
+     * Writes the zip into the tablet folder (or the app's own space) and queues it for Drive when asked.
+     */
+    @JavascriptInterface public void zipOriginals(String cb, String json) {
+        bg(scan, cb, () -> {
+            JSONObject j = new JSONObject(json);
+            JSONArray vids = j.getJSONArray("videos");
+            String zipName = j.getString("zipName");
+            JSONArray fa = j.optJSONArray("folders");
+            String[] folders = new String[fa == null ? 0 : fa.length()];
+            for (int i = 0; i < folders.length; i++) folders[i] = fa.getString(i);
+            String outTree = j.optString("outTree", "");
+            OutputStream os;
+            File local = null;
+            Uri target = null;
+            if (!outTree.isEmpty()) {
+                os = Saf.create(cr(), Uri.parse(outTree), folders, zipName, "application/zip");
+            } else {
+                local = new File(files(), "zips/" + safe(zipName));
+                local.getParentFile().mkdirs();
+                os = new FileOutputStream(local);
+            }
+            long total = 0;
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.BufferedOutputStream(os, 1 << 20))) {
+                z.setLevel(java.util.zip.Deflater.NO_COMPRESSION);
+                for (int i = 0; i < vids.length(); i++) {
+                    JSONObject v = vids.getJSONObject(i);
+                    z.putNextEntry(new java.util.zip.ZipEntry(v.getString("name")));
+                    try (java.io.InputStream in = cr().openInputStream(Uri.parse(v.getString("uri")))) {
+                        if (in == null) throw new Exception("Can't read " + v.getString("name"));
+                        copy(in, z);
+                    }
+                    z.closeEntry();
+                    act.event("zip", new JSONObject().put("done", i + 1).put("of", vids.length()).toString());
+                }
+            }
+            JSONObject res = new JSONObject();
+            if (local != null) { total = local.length(); res.put("rel", "zips/" + local.getName()); }
+            else {
+                target = findFile(Uri.parse(outTree), folders, zipName);
+                if (target != null) {
+                    res.put("uri", target.toString());
+                    try (android.content.res.AssetFileDescriptor fd = cr().openAssetFileDescriptor(target, "r")) { if (fd != null) total = fd.getLength(); }
+                }
+            }
+            res.put("size", total);
+            JSONObject up = j.optJSONObject("upload");
+            if (up != null) {
+                JSONObject it = new JSONObject();
+                it.put("id", java.util.UUID.randomUUID().toString());
+                it.put("name", zipName);
+                it.put("mime", "application/zip");
+                it.put("size", total);
+                it.put("root", up.getString("root"));
+                it.put("account", up.optString("account"));
+                it.put("folders", up.optJSONArray("folders") == null ? new JSONArray() : up.getJSONArray("folders"));
+                if (res.has("rel")) it.put("rel", res.getString("rel")); else it.put("uri", res.optString("uri"));
+                UploadQueue.add(act, it);
+                res.put("queued", true);
+            }
+            return res;
+        });
+    }
+
+    private Uri findFile(Uri tree, String[] folders, String name) throws Exception {
+        Uri parent = Saf.rootDoc(tree);
+        for (String f : folders) if (f != null && !f.isEmpty()) parent = Saf.dir(cr(), tree, parent, f);
+        for (Saf.Entry e : Saf.children(cr(), tree, DocumentsContract.getDocumentId(parent)))
+            if (name.equals(e.name)) return e.uri;
+        return null;
+    }
+
+    // ---------- backup of the app's records ----------
+    @JavascriptInterface public void backupState(String cb, String outTree, String json) {
+        bg(io, cb, () -> {
+            Saf.write(cr(), Uri.parse(outTree), new String[]{"Frame Grabber backup"}, "frame-grabber-state.json", "application/json", json.getBytes(StandardCharsets.UTF_8));
+            return true;
+        });
+    }
+
+    @JavascriptInterface public void readBackup(String cb, String outTree) {
+        bg(io, cb, () -> {
+            Uri f = findFile(Uri.parse(outTree), new String[]{"Frame Grabber backup"}, "frame-grabber-state.json");
+            if (f == null) return null;
+            try (java.io.InputStream in = cr().openInputStream(f)) {
+                return in == null ? null : new String(LocalServer.readAll(in), StandardCharsets.UTF_8);
+            }
+        });
+    }
+
+
+    // ---------- batch 3: tags, speech, clips ----------
+    @JavascriptInterface public void scanTag(String cb, String uri, double durationMs, String validJson) {
+        bg(scan, cb, () -> {
+            JSONArray v = new JSONArray(validJson);
+            java.util.Set<String> set = new java.util.HashSet<>();
+            for (int i = 0; i < v.length(); i++) set.add(v.getString(i));
+            return Media.scanTag(act, Uri.parse(uri), (long) durationMs, set);
+        });
+    }
+
+    @JavascriptInterface public boolean speechReady() { return Speech.ready(act); }
+
+    @JavascriptInterface public void downloadSpeech(String cb) {
+        bg(io, cb, () -> {
+            Speech.download(act, pct -> act.event("speech", "{\"pct\":" + pct + "}"));
+            return true;
+        });
+    }
+
+    /** Words in the video's audio between startMs and endMs; also tries to read a spoken unit number. */
+    @JavascriptInterface public void transcribe(String cb, String uri, double startMs, double endMs) {
+        bg(scan, cb, () -> {
+            JSONObject r = Speech.transcribe(act, Uri.parse(uri), (long) Math.max(0, startMs), (long) endMs);
+            String u = Speech.unitFrom(r.optString("text"));
+            if (u != null) r.put("unit", u);
+            return r;
+        });
+    }
+
+    /** Cuts a clip with its markups burned in; the file lands in the app's clips folder. */
+    @JavascriptInterface public void exportClip(String cb, String json) {
+        act.runOnUiThread(() -> {
+            try {
+                JSONObject job = new JSONObject(json);
+                String id = safe(job.optString("id", "clip"));
+                File out = new File(files(), "clips/" + id + ".mp4");
+                Clips.export(act, job, out, new Clips.Done() {
+                    @Override public void ok(File f) {
+                        try { act.reply(cb, true, new JSONObject().put("rel", "clips/" + f.getName()).put("size", f.length()).toString()); }
+                        catch (Exception e) { act.reply(cb, false, JSONObject.quote("done but unreadable")); }
+                    }
+                    @Override public void fail(String msg) { act.reply(cb, false, JSONObject.quote(msg)); }
+                    @Override public void progress(int pct) { act.event("clip", "{\"id\":" + JSONObject.quote(id) + ",\"pct\":" + pct + "}"); }
+                });
+            } catch (Exception e) {
+                act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage())));
+            }
+        });
+    }
+
     static String safe(String s) { return s == null ? "x" : s.replaceAll("[^A-Za-z0-9_.-]", "_"); }
 
     /** Version name without needing generated BuildConfig. */
