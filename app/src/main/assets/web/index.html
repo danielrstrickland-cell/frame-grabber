@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Frame Grabber</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <div class="brand"><span class="dr">DR</span><b>La Palma</b><span class="muted" id="top-stats"></span></div>
+  <nav id="tabs">
+    <button data-view="building" class="on">Building</button>
+    <button data-view="videos">Videos <span class="badge" id="badge-untagged" hidden></span></button>
+    <button data-view="editor">Markup</button>
+    <button data-view="settings">Settings</button>
+  </nav>
+</header>
+
+<main>
+  <!-- BUILDING -->
+  <section id="v-building" class="view">
+    <div id="b3d"></div>
+    <aside id="b-panel">
+      <div class="row wrap">
+        <button id="b-setup">Set stacks</button>
+        <button id="b-qr">Print QR cards</button>
+      </div>
+      <p class="hint" id="b-hint">Tap a balcony to open that unit. Drag to turn the building, pinch to zoom.</p>
+      <div id="b-unit"></div>
+      <div class="legend"><span><i class="lg done"></i>done</span><span><i class="lg progress"></i>in progress</span><span><i class="lg none"></i>not started</span><span><i class="lg unknown"></i>stack not set</span></div>
+    </aside>
+  </section>
+
+  <!-- VIDEOS -->
+  <section id="v-videos" class="view" hidden>
+    <div class="bar">
+      <div id="src-chips" class="row wrap grow"></div>
+      <button id="src-add">Add folder</button>
+      <button id="src-browse">Browse</button>
+      <button id="src-scan" class="go">Rescan</button>
+    </div>
+    <div class="bar">
+      <span id="vid-filter" class="muted grow"></span>
+      <button id="qr-read">Read QR tags</button>
+    </div>
+    <div id="vid-list"></div>
+  </section>
+
+  <!-- EDITOR -->
+  <section id="v-editor" class="view" hidden>
+    <div class="ed-head">
+      <div class="grow"><div id="ed-title" class="title">No video open</div><div id="ed-sub" class="muted"></div></div>
+      <button id="ed-unit" class="chip none">Set unit</button>
+    </div>
+    <div class="ed-body">
+      <div class="ed-main">
+        <div id="ed-stage"><video id="vid" playsinline preload="auto" crossorigin="anonymous"></video><canvas id="ov"></canvas></div>
+        <div id="ed-transport" class="bar tight">
+          <button class="ico" id="tp-b1" aria-label="Back 1 second">-1s</button>
+          <button class="ico" id="tp-bf" aria-label="Back 1 frame">‹</button>
+          <button class="ico play" id="tp-play" aria-label="Play or pause"></button>
+          <button class="ico" id="tp-ff" aria-label="Forward 1 frame">›</button>
+          <button class="ico" id="tp-f1" aria-label="Forward 1 second">+1s</button>
+          <button id="tp-rate">1x</button>
+          <span id="tp-time" class="tc grow">0:00.0 / 0:00</span>
+          <button id="clip-in">Clip start</button>
+          <button id="clip-out">Clip end</button>
+          <button id="clip-save">Save clip</button>
+          <button id="tp-grab" class="go">Grab photo</button>
+        </div>
+        <div id="tl">
+          <div id="tl-track"><div id="tl-clip" hidden></div><div id="tl-head"></div></div>
+          <div id="tl-rows"></div>
+          <div class="muted small" id="clip-info"></div>
+        </div>
+        <div id="ed-photo" hidden>
+          <div class="bar tight">
+            <textarea id="ed-note" rows="2" class="grow" placeholder="Note for this photo (goes under it in the PDF)"></textarea>
+            <button id="ph-mic">Speak note</button>
+          </div>
+          <div class="bar tight">
+            <button id="ph-back">Back to video</button>
+            <button id="ph-delete" class="danger">Delete</button>
+            <span class="grow"></span>
+            <button id="ph-save" class="go">Save photo</button>
+          </div>
+        </div>
+      </div>
+      <div class="ed-tools">
+        <button data-tool="select" aria-label="Select and move">↖</button>
+        <button data-tool="circle" class="on" aria-label="Circle">◯</button>
+        <button data-tool="arrow" aria-label="Arrow">↗</button>
+        <button data-tool="rect" aria-label="Box">▭</button>
+        <button data-tool="callout" aria-label="Numbered callout">①</button>
+        <button data-tool="text" aria-label="Text">T</button>
+        <button data-tool="pen" aria-label="Pen">✎</button>
+        <button data-tool="zoom" aria-label="Zoom inset">⊕</button>
+        <button data-tool="blur" aria-label="Blur">▦</button>
+        <div id="ed-colors">
+          <button data-color="#e3262b" style="--c:#e3262b" aria-label="Red"></button>
+          <button data-color="#ffd400" style="--c:#ffd400" aria-label="Yellow"></button>
+          <button data-color="#1f8bff" style="--c:#1f8bff" aria-label="Blue"></button>
+          <button data-color="#ffffff" style="--c:#ffffff" aria-label="White"></button>
+        </div>
+        <button id="ed-size" aria-label="Line size">M</button>
+        <button id="ed-undo" aria-label="Undo">↶</button>
+        <button id="ed-redo" aria-label="Redo">↷</button>
+        <button id="ed-del" class="danger" aria-label="Delete selected" hidden>✕</button>
+      </div>
+    </div>
+    <div id="ed-textrow" class="bar tight" hidden><input id="ed-text" type="text" class="grow" maxlength="80"></div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="v-settings" class="view" hidden>
+    <div class="settings" id="settings"></div>
+  </section>
+</main>
+
+<div id="modal" class="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div id="toast" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

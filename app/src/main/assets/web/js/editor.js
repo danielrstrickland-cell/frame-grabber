@@ -1,0 +1,382 @@
+// The markup bench: video with timed markups and a clip range, and the still-photo editor.
+import { S, save, uid, fmtTime, fmtClock, nextCallout, safeName, shotsFor, esc } from './state.js';
+import { N, mediaUrl, fileUrl } from './native.js';
+import { drawAnns, drawAnn, hitAnn, drawStampAndMark, loadImage, renderPhoto } from './render.js';
+
+const $ = id => document.getElementById(id);
+const FRAME = 1 / 30;
+
+export function createEditor(ui) {
+  const vid = $('vid'), ov = $('ov'), stage = $('ed-stage');
+  const g = ov.getContext('2d');
+  const E = {
+    mode: 'video',          // 'video' | 'photo'
+    video: null, shot: null, img: null,
+    tool: 'circle', color: S.settings.color || '#e3262b', size: 1,
+    sel: null, drag: null, undo: [], redo: [],
+    clipIn: null, clipOut: null,
+  };
+
+  const anns = () => E.mode === 'photo' && E.shot ? (E.shot.anns = E.shot.anns || []) : E.video ? (E.video.anns = E.video.anns || []) : [];
+  const visible = () => {
+    if (E.mode === 'photo') return anns();
+    const t = vid.currentTime;
+    return anns().filter(a => t >= (a.t0 || 0) - 1e-3 && t <= (a.t1 == null ? 1e9 : a.t1) + 1e-3);
+  };
+  const snap = () => { E.undo.push(JSON.stringify(anns())); if (E.undo.length > 80) E.undo.shift(); E.redo = []; };
+  const restore = (json) => { const arr = JSON.parse(json); if (E.mode === 'photo' && E.shot) E.shot.anns = arr; else if (E.video) E.video.anns = arr; };
+
+  // ----- layout: keep the overlay exactly over the shown picture -----
+  function contentRect() {
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    const nw = E.mode === 'photo' ? (E.img ? E.img.naturalWidth : 16) : (vid.videoWidth || 16);
+    const nh = E.mode === 'photo' ? (E.img ? E.img.naturalHeight : 9) : (vid.videoHeight || 9);
+    const s = Math.min(sw / nw, sh / nh);
+    const w = nw * s, h = nh * s;
+    return { x: (sw - w) / 2, y: (sh - h) / 2, w, h };
+  }
+  function layout() {
+    const r = contentRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
+    Object.assign(ov.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+    ov.width = Math.max(1, Math.round(r.w * dpr)); ov.height = Math.max(1, Math.round(r.h * dpr));
+    draw();
+  }
+  new ResizeObserver(layout).observe(stage);
+
+  function draw() {
+    const W = ov.width, H = ov.height;
+    g.clearRect(0, 0, W, H);
+    if (!E.video && !E.shot) return;
+    const src = E.mode === 'photo' ? E.img : vid;
+    if (E.mode === 'photo' && E.img) g.drawImage(E.img, 0, 0, W, H);
+    const list = visible();
+    drawAnns(g, list, W, H, src);
+    if (E.drag && E.drag.creating) drawAnn(g, E.drag.a, W, H, src);
+    if (E.sel) {
+      const a = anns().find(x => x.id === E.sel);
+      if (a && list.includes(a)) {
+        g.save(); g.setLineDash([8, 6]); g.strokeStyle = '#fff'; g.lineWidth = 2;
+        const xs = a.type === 'pen' ? a.pts.map(p => p[0]) : [a.x0, a.x1 == null ? a.x0 : a.x1];
+        const ys = a.type === 'pen' ? a.pts.map(p => p[1]) : [a.y0, a.y1 == null ? a.y0 : a.y1];
+        const pad = .015;
+        g.strokeRect((Math.min(...xs) - pad) * W, (Math.min(...ys) - pad) * H, (Math.max(...xs) - Math.min(...xs) + 2 * pad) * W, (Math.max(...ys) - Math.min(...ys) + 2 * pad) * H);
+        g.restore();
+      }
+    }
+    if (S.settings.stamp.logo || E.mode === 'photo') {
+      const unit = E.mode === 'photo' ? E.shot.unit : E.video.unit;
+      const when = E.mode === 'photo' ? E.shot.takenAt : (E.video.start + vid.currentTime * 1000);
+      drawStampAndMark(g, W, H, unit, when, E.video && E.video.location);
+    }
+  }
+
+  // ----- pointer: draw, select, move -----
+  const pos = e => { const r = ov.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+  ov.addEventListener('pointerdown', e => {
+    if (!E.video && !E.shot) return;
+    ov.setPointerCapture(e.pointerId);
+    if (E.mode === 'video' && !vid.paused) vid.pause();
+    const [x, y] = pos(e);
+    const list = visible();
+    if (E.tool === 'select') {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const a = list[i];
+        if (a.type === 'zoom' && Math.hypot(a.cx - x, (a.cy - y) * ov.height / ov.width) < (a.r || .12) * Math.min(1, ov.height / ov.width)) {
+          snap(); E.sel = a.id; E.drag = { move: 'inset', a, x, y }; refresh(); return;
+        }
+        if (hitAnn(a, x, y)) { snap(); E.sel = a.id; E.drag = { move: 'all', a, x, y }; refresh(); return; }
+      }
+      E.sel = null; refresh(); return;
+    }
+    const base = { id: uid('a'), type: E.tool, color: E.color, size: E.size, x0: x, y0: y, x1: x, y1: y };
+    if (E.mode === 'video') { base.t0 = +vid.currentTime.toFixed(3); base.t1 = Math.min(vid.duration || 1e9, base.t0 + 4); }
+    if (E.tool === 'text') {
+      const t = $('ed-text').value.trim();
+      if (!t) { ui.toast('Type the text first, then tap where it goes'); $('ed-text').focus(); return; }
+      snap(); base.text = t; anns().push(base); E.sel = base.id; $('ed-text').value = ''; refresh(); return;
+    }
+    if (E.tool === 'callout') {
+      const unit = E.mode === 'photo' ? E.shot.unit : E.video.unit;
+      base.n = nextCallout(unit);
+      base.desc = $('ed-text').value.trim();
+    }
+    if (E.tool === 'pen') base.pts = [[x, y]];
+    E.drag = { creating: true, a: base };
+    draw();
+  });
+  ov.addEventListener('pointermove', e => {
+    if (!E.drag) return;
+    const [x, y] = pos(e);
+    const d = E.drag;
+    if (d.creating) {
+      d.a.x1 = x; d.a.y1 = y;
+      if (d.a.type === 'pen') d.a.pts.push([x, y]);
+    } else {
+      const dx = x - d.x, dy = y - d.y; d.x = x; d.y = y;
+      const a = d.a;
+      if (d.move === 'inset') { a.cx += dx; a.cy += dy; }
+      else {
+        ['x0', 'x1', 'cx'].forEach(k => { if (a[k] != null) a[k] += dx; });
+        ['y0', 'y1', 'cy'].forEach(k => { if (a[k] != null) a[k] += dy; });
+        if (a.pts) a.pts.forEach(p => { p[0] += dx; p[1] += dy; });
+      }
+    }
+    draw();
+  });
+  const end = () => {
+    const d = E.drag; E.drag = null;
+    if (!d) return;
+    if (d.creating) {
+      const a = d.a;
+      const big = Math.hypot(a.x1 - a.x0, (a.y1 - a.y0) * ov.height / ov.width) > .012;
+      if (a.type === 'callout') { if (!big) { a.x1 = null; a.y1 = null; } }
+      else if (a.type === 'pen' ? a.pts.length < 3 : !big) { draw(); return; }
+      if (a.type === 'zoom') {
+        const r = .13, bx = Math.max(a.x0, a.x1), by = Math.min(a.y0, a.y1);
+        a.r = r; a.cx = Math.min(.98 - r * ov.height / ov.width, bx + r * 1.4 * ov.height / ov.width); a.cy = Math.max(r + .02, by - r * .2);
+      }
+      snap(); anns().push(a); E.sel = a.id;
+      if (a.type === 'callout') $('ed-text').value = '';
+    }
+    save(); refresh();
+  };
+  ov.addEventListener('pointerup', end);
+  ov.addEventListener('pointercancel', end);
+
+  // ----- toolbar -----
+  document.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click', () => { E.tool = b.dataset.tool; refreshTools(); }));
+  $('ed-colors').addEventListener('click', e => {
+    const b = e.target.closest('[data-color]'); if (!b) return;
+    E.color = b.dataset.color; S.settings.color = E.color; save();
+    const a = anns().find(x => x.id === E.sel); if (a) { snap(); a.color = E.color; }
+    refreshTools(); draw();
+  });
+  $('ed-size').addEventListener('click', () => {
+    E.size = E.size === 1 ? 1.6 : E.size === 1.6 ? .65 : 1;
+    const a = anns().find(x => x.id === E.sel); if (a) { snap(); a.size = E.size; }
+    refreshTools(); draw();
+  });
+  $('ed-undo').addEventListener('click', () => { if (!E.undo.length) return; E.redo.push(JSON.stringify(anns())); restore(E.undo.pop()); E.sel = null; save(); refresh(); });
+  $('ed-redo').addEventListener('click', () => { if (!E.redo.length) return; E.undo.push(JSON.stringify(anns())); restore(E.redo.pop()); save(); refresh(); });
+  $('ed-del').addEventListener('click', () => {
+    if (!E.sel) return; snap();
+    const arr = anns(); const i = arr.findIndex(a => a.id === E.sel); if (i >= 0) arr.splice(i, 1);
+    E.sel = null; save(); refresh();
+  });
+  $('ed-text').addEventListener('change', () => {
+    const a = anns().find(x => x.id === E.sel); if (!a) return;
+    const v = $('ed-text').value.trim();
+    if (a.type === 'text' && v) { snap(); a.text = v; }
+    if (a.type === 'callout') { snap(); a.desc = v; }
+    save(); refresh();
+  });
+
+  function refreshTools() {
+    document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === E.tool));
+    document.querySelectorAll('#ed-colors [data-color]').forEach(b => b.classList.toggle('on', b.dataset.color === E.color));
+    $('ed-size').textContent = E.size === 1 ? 'M' : E.size > 1 ? 'L' : 'S';
+    const a = anns().find(x => x.id === E.sel);
+    const showText = E.tool === 'text' || E.tool === 'callout' || (a && (a.type === 'text' || a.type === 'callout'));
+    $('ed-textrow').hidden = !showText;
+    $('ed-text').placeholder = (E.tool === 'callout' || (a && a.type === 'callout')) ? 'What callout ' + (a && a.type === 'callout' ? a.n : 'next') + ' is (goes in the PDF summary)' : 'Label text, then tap the picture';
+    if (a && document.activeElement !== $('ed-text')) $('ed-text').value = a.type === 'text' ? a.text : a.type === 'callout' ? (a.desc || '') : $('ed-text').value;
+    $('ed-del').hidden = !a;
+  }
+
+  // ----- video transport -----
+  const step = d => { vid.pause(); vid.currentTime = Math.max(0, Math.min(vid.duration || 0, vid.currentTime + d)); };
+  $('tp-play').addEventListener('click', () => vid.paused ? vid.play() : vid.pause());
+  $('tp-b1').addEventListener('click', () => step(-1));
+  $('tp-f1').addEventListener('click', () => step(1));
+  $('tp-bf').addEventListener('click', () => step(-FRAME));
+  $('tp-ff').addEventListener('click', () => step(FRAME));
+  $('tp-rate').addEventListener('click', () => {
+    const r = vid.playbackRate === 1 ? .5 : vid.playbackRate === .5 ? .25 : vid.playbackRate === .25 ? 2 : 1;
+    vid.playbackRate = r; $('tp-rate').textContent = r + 'x';
+  });
+  vid.addEventListener('play', () => $('tp-play').classList.add('playing'));
+  vid.addEventListener('pause', () => $('tp-play').classList.remove('playing'));
+  vid.addEventListener('loadedmetadata', () => { layout(); timeline(); });
+  let raf = 0;
+  const tick = () => { raf = 0; draw(); playhead(); };
+  vid.addEventListener('timeupdate', () => { if (!raf) raf = requestAnimationFrame(tick); });
+  vid.addEventListener('seeked', () => { if (!raf) raf = requestAnimationFrame(tick); });
+  (function loop() { requestAnimationFrame(loop); if (!vid.paused && E.mode === 'video') { draw(); playhead(); } })();
+
+  // ----- timeline: playhead, clip range, one bar per markup -----
+  const tl = $('tl');
+  const tAt = (clientX) => { const r = $('tl-track').getBoundingClientRect(); return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * (vid.duration || 0); };
+  function playhead() {
+    const d = vid.duration || 0;
+    $('tp-time').textContent = fmtTime(vid.currentTime) + ' / ' + fmtClock(d);
+    $('tl-head').style.left = (d ? vid.currentTime / d * 100 : 0) + '%';
+  }
+  function timeline() {
+    if (E.mode !== 'video' || !E.video) return;
+    const d = vid.duration || E.video.duration / 1000 || 1;
+    const clip = $('tl-clip');
+    if (E.clipIn != null) {
+      const a = E.clipIn, b = E.clipOut == null ? Math.min(d, a + 5) : E.clipOut;
+      clip.hidden = false; clip.style.left = (a / d * 100) + '%'; clip.style.width = (Math.max(0, b - a) / d * 100) + '%';
+    } else clip.hidden = true;
+    $('tl-rows').innerHTML = anns().map(a => {
+      const l = (a.t0 || 0) / d * 100, w = Math.max(.8, ((a.t1 == null ? d : a.t1) - (a.t0 || 0)) / d * 100);
+      const name = a.type === 'callout' ? 'callout ' + a.n : a.type === 'text' ? '“' + (a.text || '').slice(0, 14) + '”' : a.type;
+      return `<div class="tl-row"><div class="tl-bar${a.id === E.sel ? ' sel' : ''}" data-id="${a.id}" style="left:${l}%;width:${w}%;--c:${esc(a.color)}"><span class="h l" data-h="0"></span><b>${esc(name)}</b><span class="h r" data-h="1"></span></div></div>`;
+    }).join('');
+    playhead();
+  }
+  $('tl-track').addEventListener('pointerdown', e => {
+    const mv = ev => { vid.currentTime = tAt(ev.clientX); };
+    mv(e); vid.pause();
+    const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); };
+    addEventListener('pointermove', mv); addEventListener('pointerup', up);
+  });
+  $('tl-rows').addEventListener('pointerdown', e => {
+    const bar = e.target.closest('.tl-bar'); if (!bar) return;
+    const a = anns().find(x => x.id === bar.dataset.id); if (!a) return;
+    e.preventDefault();
+    E.sel = a.id; snap();
+    const h = e.target.dataset.h;
+    const t0 = a.t0 || 0, t1 = a.t1 == null ? vid.duration : a.t1, start = tAt(e.clientX);
+    const mv = ev => {
+      const dt = tAt(ev.clientX) - start, d = vid.duration || 1e9;
+      if (h === '0') a.t0 = Math.max(0, Math.min(t1 - .2, t0 + dt));
+      else if (h === '1') a.t1 = Math.min(d, Math.max(a.t0 + .2, t1 + dt));
+      else { const len = t1 - t0; a.t0 = Math.max(0, Math.min(d - len, t0 + dt)); a.t1 = a.t0 + len; }
+      vid.currentTime = h === '1' ? a.t1 : a.t0;
+      timeline(); draw();
+    };
+    const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); save(); refresh(); };
+    addEventListener('pointermove', mv); addEventListener('pointerup', up);
+    refresh();
+  });
+  $('clip-in').addEventListener('click', () => { E.clipIn = vid.currentTime; if (E.clipOut != null && E.clipOut <= E.clipIn) E.clipOut = null; timeline(); refreshClip(); });
+  $('clip-out').addEventListener('click', () => { if (E.clipIn == null) E.clipIn = Math.max(0, vid.currentTime - 5); E.clipOut = Math.max(E.clipIn + .3, vid.currentTime); timeline(); refreshClip(); });
+  $('clip-save').addEventListener('click', () => {
+    if (E.clipIn == null || E.clipOut == null) { ui.toast('Set the clip start and end first'); return; }
+    const v = E.video;
+    v.clips = v.clips || [];
+    v.clips.push({ id: uid('c'), t0: +E.clipIn.toFixed(2), t1: +E.clipOut.toFixed(2), note: '', created: Date.now(), exported: false });
+    E.clipIn = E.clipOut = null; save(); timeline(); refreshClip();
+    ui.toast('Clip saved to the unit. It exports with its markups when you save the unit.');
+    ui.changed();
+  });
+  function refreshClip() {
+    const has = E.clipIn != null;
+    $('clip-info').textContent = has ? `Clip ${fmtTime(E.clipIn)} – ${E.clipOut == null ? '…' : fmtTime(E.clipOut)}` : (E.video && E.video.clips && E.video.clips.length ? E.video.clips.length + ' clip' + (E.video.clips.length > 1 ? 's' : '') + ' saved' : '');
+  }
+
+  // ----- grab a photo -----
+  $('tp-grab').addEventListener('click', () => doGrab());
+  async function doGrab() {
+    if (!E.video) return;
+    if (!E.video.unit) { ui.pickUnit('', u => { if (!u) return; E.video.unit = u; E.video.tagSrc = 'you'; save(); refresh(); ui.changed(); doGrab(); }); return; }
+    vid.pause();
+    const t = vid.currentTime, id = uid('s');
+    $('tp-grab').disabled = true;
+    try {
+      const r = await N.grab(E.video.uri, Math.round(t * 1000), id);
+      const unit = E.video.unit;
+      const seq = shotsFor(unit).reduce((m, s) => Math.max(m, s.seq || 0), 0) + 1;
+      const carried = visible().map(a => { const c = JSON.parse(JSON.stringify(a)); delete c.t0; delete c.t1; c.id = uid('a'); return c; });
+      const shot = { id, unit, videoId: E.video.id, t, takenAt: E.video.start + t * 1000, raw: r.file, w: r.w, h: r.h, anns: carried, note: '', seq, created: Date.now(), saved: false };
+      S.shots[id] = shot; save(); ui.changed();
+      await openPhoto(shot);
+    } catch (e) { ui.toast('Could not grab that frame: ' + e.message); }
+    finally { $('tp-grab').disabled = false; }
+  }
+
+  async function openPhoto(shot) {
+    E.mode = 'photo'; E.shot = shot; E.sel = null; E.undo = []; E.redo = [];
+    E.video = S.videos[shot.videoId] || E.video;
+    try { E.img = await loadImage(fileUrl(shot.raw)); } catch (e) { ui.toast('Photo file is missing'); return; }
+    vid.pause();
+    ui.showView('editor');
+    $('ed-note').value = shot.note || '';
+    refresh(); layout();
+  }
+
+  $('ph-mic').addEventListener('click', async () => {
+    try { const t = await N.dictate(); if (t) { $('ed-note').value = ($('ed-note').value ? $('ed-note').value + ' ' : '') + t; E.shot.note = $('ed-note').value; save(); } }
+    catch (e) { ui.toast(e.message); }
+  });
+  $('ed-note').addEventListener('input', () => { if (E.shot) { E.shot.note = $('ed-note').value; save(); } });
+  $('ph-back').addEventListener('click', () => backToVideo());
+  $('ph-delete').addEventListener('click', () => {
+    if (!E.shot) return;
+    ui.confirm('Delete this photo?', 'The grabbed frame and its markups are removed from the app. Files already saved to your folder stay there.', 'Delete', () => {
+      N.deleteFile(E.shot.raw); if (E.shot.final) N.deleteFile(E.shot.final);
+      delete S.shots[E.shot.id]; save(); ui.changed(); backToVideo();
+    });
+  });
+  $('ph-save').addEventListener('click', async () => {
+    const shot = E.shot; if (!shot) return;
+    const b = $('ph-save'); b.disabled = true; b.textContent = 'Saving…';
+    try {
+      await finalize(shot, E.img);
+      ui.toast('Photo ' + shot.seq + ' saved for Unit ' + shot.unit);
+      backToVideo();
+    } catch (e) { ui.toast('Could not save: ' + e.message); }
+    finally { b.disabled = false; b.textContent = 'Save photo'; }
+  });
+
+  async function finalize(shot, img) {
+    img = img || await loadImage(fileUrl(shot.raw));
+    const v = S.videos[shot.videoId];
+    const b64 = await renderPhoto(img, shot.anns, shot.unit, shot.takenAt, v && v.location);
+    shot.final = 'final/' + shot.id + '.jpg';
+    await N.saveImage(shot.final, b64);
+    const lab = (shot.anns || []).filter(a => a.type === 'text').map(a => a.text).join(' ') || (shot.anns || []).filter(a => a.type === 'callout' && a.desc).map(a => a.desc)[0] || '';
+    shot.name = `Unit${shot.unit}_${String(shot.seq).padStart(2, '0')}${lab ? '_' + safeName(lab) : ''}.jpg`;
+    shot.saved = true; shot.finalAt = Date.now(); shot.exported = false;
+    if (S.settings.output) {
+      try {
+        await N.exportFile(S.settings.output.tree, ['Stack ' + (+String(shot.unit).slice(-2)), 'Unit ' + shot.unit], shot.name, shot.final, 'image/jpeg');
+        shot.exported = true;
+      } catch (e) { ui.toast('Saved in the app, but not to your folder: ' + e.message); }
+    }
+    save(); ui.changed();
+  }
+
+  function backToVideo() {
+    E.mode = 'video'; E.shot = null; E.img = null; E.sel = null; E.undo = []; E.redo = [];
+    if (E.video) { refresh(); layout(); } else ui.showView('videos');
+  }
+
+  // ----- open a video -----
+  function openVideo(v, atTime) {
+    E.mode = 'video'; E.shot = null; E.img = null; E.sel = null; E.undo = []; E.redo = []; E.clipIn = E.clipOut = null;
+    if (!E.video || E.video.id !== v.id) {
+      E.video = v;
+      vid.src = mediaUrl(v.uri);
+      vid.load();
+    } else E.video = v;
+    if (atTime != null) vid.addEventListener('loadedmetadata', () => { vid.currentTime = atTime; }, { once: true });
+    ui.showView('editor');
+    refresh(); layout();
+  }
+
+  function refresh() {
+    const photo = E.mode === 'photo';
+    stage.classList.toggle('photo', photo);
+    vid.hidden = photo;
+    $('ed-transport').hidden = photo;
+    $('tl').hidden = photo;
+    $('ed-photo').hidden = !photo;
+    const v = E.video, unit = photo ? E.shot.unit : v && v.unit;
+    $('ed-title').textContent = photo ? `Photo ${E.shot.seq} · Unit ${unit}` : (v ? v.name : 'No video open');
+    $('ed-sub').textContent = photo ? `${fmtTime(E.shot.t)} into ${v ? v.name : ''}` : (v ? (unit ? 'Unit ' + unit + (v.tagSrc === 'qr' ? ' · read from QR' : v.tagSrc === 'group' ? ' · same group' : '') : 'No unit yet') : '');
+    $('ed-unit').textContent = unit ? 'Unit ' + unit : 'Set unit';
+    $('ed-unit').classList.toggle('none', !unit);
+    refreshTools(); timeline(); refreshClip(); draw();
+  }
+  $('ed-unit').addEventListener('click', () => {
+    if (E.mode === 'photo') { ui.pickUnit(E.shot.unit, u => { if (!u) return; E.shot.unit = u; save(); refresh(); ui.changed(); }); return; }
+    if (!E.video) return;
+    ui.pickUnit(E.video.unit, u => { E.video.unit = u; E.video.tagSrc = u ? 'you' : ''; save(); refresh(); ui.changed(); });
+  });
+
+  refreshTools();
+  return { openVideo, openPhoto, finalize, back: () => { if (E.mode === 'photo') { backToVideo(); return true; } return false; }, get state() { return E; }, refresh };
+}
