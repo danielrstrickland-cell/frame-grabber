@@ -1,7 +1,12 @@
 import { N } from './native.js';
 
-// Drops 1-8 stacks, from the La Palma field app; the rest get set by tapping the 3D building.
-const SEED_STACKS = { 1: ['6'], 2: ['7'], 3: ['7'], 4: ['7', '8'], 5: ['8'], 6: ['8', '9'], 7: ['9'], 8: ['10'] };
+// Stack(s) behind each drop: drops 1-8 from the La Palma field app, the rest from the dividing walls
+// on the typical floor plan; drop 4/5 confirmed on site (207 at D4, 208 at D5). Fix any in Set stacks.
+const MAP_VERSION = 2;
+const SEED_STACKS = { 1: ['6'], 2: ['7'], 3: ['7'], 4: ['7'], 5: ['8'], 6: ['8', '9'], 7: ['9'], 8: ['10'], 9: ['10'], 10: ['10'],
+  11: ['11'], 12: ['11'], 13: ['12'], 14: ['12'], 15: ['12'], 16: ['12'], 17: ['14'], 18: ['14'], 19: ['14'], 20: ['15'],
+  21: ['15', '16'], 22: ['16'], 23: ['17'], 24: ['17'], 25: ['17'], 26: ['1'], 27: ['1'], 28: ['1'], 29: ['2'], 30: ['2'],
+  31: ['3'], 32: ['3'], 33: ['3'], 34: ['4'], 35: ['5', '4'], 36: ['5'], 37: ['6'], 38: ['6'] };
 // Units already pre-inspected on Drop 6 before this app (from the Building View).
 const SEED_DONE = ['108', '109', '208', '209', '308', '309', '408', '409', '508', '509', '608', '609'];
 
@@ -12,6 +17,7 @@ function fresh() {
   SEED_DONE.forEach(u => { units[u] = { done: true, doneNote: 'Pre-inspected before this app' }; });
   return {
     v: 1,
+    mapV: MAP_VERSION,
     settings: {
       inspector: '',
       company: 'DR Building and Restoration',
@@ -41,6 +47,12 @@ export function loadState() {
     if (raw) {
       const s = JSON.parse(raw);
       const f = fresh();
+      if ((s.mapV || 1) < MAP_VERSION) {
+        // bring in the new drop map, but never overwrite a drop set by hand
+        s.stackMap = s.stackMap || {};
+        Object.entries(SEED_STACKS).forEach(([d, st]) => { const cur = s.stackMap[d]; if (!cur || cur.seeded) s.stackMap[d] = { stacks: st, seeded: true }; });
+        s.mapV = MAP_VERSION;
+      }
       S = { ...f, ...s, settings: { ...f.settings, ...(s.settings || {}), stamp: { ...f.settings.stamp, ...((s.settings || {}).stamp || {}) }, drive: { ...f.settings.drive, ...((s.settings || {}).drive || {}) } } };
     }
   } catch (e) { console.error('state', e); }

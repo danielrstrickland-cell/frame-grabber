@@ -23,6 +23,9 @@ export const DROPS = {
   35: [[630,425],[630,565]], 36: [[605,320],[605,425]], 37: [[605,215],[605,320]], 38: [[600,140],[600,215]],
 };
 
+// Drops whose wall is balconies (hatched on the plan); the rest are window columns, two per unit.
+const BALCONY = new Set([1, 2, 6, 9, 14, 20, 22, 23, 27, 32, 35]);
+
 const COLORS = { done: 0x5aa02c, progress: 0xf29a1f, none: 0xb9b6ae, unknown: 0x93a1ad, sel: 0xff5a1f };
 
 function inside(pt, poly) {
@@ -61,16 +64,21 @@ export function createBuilding(host, { onPick, onDrop }) {
   fill.position.set(160, 120, -180);
   scene.add(fill);
 
-  // ground, Intracoastal water and the pool by the long-wing end (drops 1-3)
+  // ground, Intracoastal water off the long-wing end (west), pool and pool house on the south side (drops 3-11), road at the front entry
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), new THREE.MeshLambertMaterial({ color: dark ? 0x2c3a2f : 0x9fb59a }));
   ground.rotation.x = -Math.PI / 2; ground.position.y = -.1; scene.add(ground);
   const water = new THREE.Mesh(new THREE.PlaneGeometry(900, 260), new THREE.MeshLambertMaterial({ color: dark ? 0x173a4a : 0x3f87a6 }));
   water.rotation.x = -Math.PI / 2; water.position.set(0, 0, -260); scene.add(water);
-  const [px, pz] = P(430, 60);
-  const pool = new THREE.Mesh(new THREE.BoxGeometry(34, .6, 16), new THREE.MeshLambertMaterial({ color: 0x48c6e8 }));
-  pool.position.set(px, .3, pz); scene.add(pool);
-  const deck = new THREE.Mesh(new THREE.BoxGeometry(48, .3, 28), new THREE.MeshLambertMaterial({ color: 0xe9e3d6 }));
+  const [px, pz] = P(215, 470);
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(30, .3, 96), new THREE.MeshLambertMaterial({ color: 0xe9e3d6 }));
   deck.position.set(px, .15, pz); scene.add(deck);
+  const pool = new THREE.Mesh(new THREE.BoxGeometry(14, .6, 62), new THREE.MeshLambertMaterial({ color: 0x2f7fe0 }));
+  pool.position.set(px, .3, pz - 4); scene.add(pool);
+  const [hx, hz] = P(215, 730);
+  const ph = new THREE.Mesh(new THREE.BoxGeometry(20, 11, 15), new THREE.MeshStandardMaterial({ color: 0xece6da, roughness: .9 }));
+  ph.position.set(hx, 5.5, hz); scene.add(ph);
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(900, 26), new THREE.MeshLambertMaterial({ color: dark ? 0x2a2a2a : 0x6d6d6a }));
+  road.rotation.x = -Math.PI / 2; const [, rz] = P(0, 1250); road.position.set(0, .05, rz); scene.add(road);
 
   // body
   const shape = new THREE.Shape(OUTLINE.map(([x, y]) => { const [a, b] = P(x, y); return new THREE.Vector2(a, -b); }));
@@ -85,6 +93,21 @@ export function createBuilding(host, { onPick, onDrop }) {
     const pts = OUTLINE.concat([OUTLINE[0]]).map(([x, y]) => { const [a, b] = P(x, y); return new THREE.Vector3(a, f * FLOOR_H, b); });
     scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
   }
+  // the projecting band under the top floor, all the way round
+  const ledgeMat = new THREE.MeshStandardMaterial({ color: 0xfbfaf6, roughness: .8 });
+  OUTLINE.forEach((p0, i) => {
+    const p1 = OUTLINE[(i + 1) % OUTLINE.length];
+    const [ax, az] = P(...p0), [bx, bz] = P(...p1);
+    const len = Math.hypot(bx - ax, bz - az); if (len < 2) return;
+    let nx = -(bz - az) / len, nz = (bx - ax) / len;
+    const mid = [(p0[0] + p1[0]) / 2 + nx * 6, (p0[1] + p1[1]) / 2 + nz * 6];
+    if (inside(mid, OUTLINE)) { nx = -nx; nz = -nz; }
+    const m = new THREE.Mesh(new THREE.BoxGeometry(len + 2.4, 1.4, 2.4), ledgeMat);
+    m.position.set((ax + bx) / 2 + nx * 1.2, (FLOORS - 1) * FLOOR_H - .3, (az + bz) / 2 + nz * 1.2);
+    m.rotation.y = -Math.atan2(bz - az, bx - ax);
+    scene.add(m);
+  });
+
   // roof: parapet edge, courtyards, mechanical boxes
   const roofY = bodyH + .05;
   const boxMat = new THREE.MeshStandardMaterial({ color: 0xe3e0d8, roughness: .9 });
@@ -108,19 +131,22 @@ export function createBuilding(host, { onPick, onDrop }) {
   const tileMats = {};
   const mat = k => (tileMats[k] = tileMats[k] || new THREE.MeshStandardMaterial({ color: COLORS[k], roughness: .6, emissive: k === 'sel' ? 0x5a1a00 : 0x000000 }));
   let selected = null, setupMode = false;
+  const slabMat = new THREE.MeshStandardMaterial({ color: 0xf6f4ef, roughness: .85 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0x24506e, roughness: .25, metalness: .3 });
 
-  function label(text) {
+  function label(text, accent) {
     const c = document.createElement('canvas'); c.width = 128; c.height = 64;
     const g = c.getContext('2d');
-    g.fillStyle = 'rgba(20,19,18,.85)'; g.fillRect(0, 0, 128, 64);
+    g.fillStyle = accent ? 'rgba(255,90,31,.92)' : 'rgba(20,19,18,.85)'; g.fillRect(0, 0, 128, 64);
     g.fillStyle = '#fff'; g.font = '700 34px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 64, 34);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
-    sp.scale.set(10, 5, 1);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false, fog: false }));
+    sp.scale.set(accent ? 14 : 10, accent ? 7 : 5, 1);
     return sp;
   }
 
   function rebuild() {
     tiles.clear(); labels.clear();
+    const stackSpots = {};
     Object.entries(DROPS).forEach(([drop, [a, b]]) => {
       const [ax, az] = P(...a), [bx, bz] = P(...b);
       const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz);
@@ -134,23 +160,49 @@ export function createBuilding(host, { onPick, onDrop }) {
       for (let k = 0; k < n; k++) {
         const t0 = k / n, t1 = (k + 1) / n;
         const w = len * (t1 - t0) - 1.2;
+        const rot = -Math.atan2(dz, dx), ux = dx / len, uz = dz / len;
+        const balcony = BALCONY.has(+drop);
         for (let f = 1; f <= FLOORS; f++) {
           const unit = stacks[k] ? unitNum(f, stacks[k]) : null;
           const st = unit ? (selected === unit ? 'sel' : unitStatus(unit)) : 'unknown';
-          const geo = new THREE.BoxGeometry(Math.max(.5, w), FLOOR_H - 2.2, .5);
-          const m = new THREE.Mesh(geo, mat(st));
-          const cx = ax + dx * (t0 + t1) / 2 + nx * .45, cz = az + dz * (t0 + t1) / 2 + nz * .45;
-          m.position.set(cx, (f - 1) * FLOOR_H + FLOOR_H / 2, cz);
-          m.rotation.y = -Math.atan2(dz, dx);
-          m.userData = { drop, unit, floor: f, stack: stacks[k] };
-          tiles.add(m);
+          const tc = (t0 + t1) / 2, base = (f - 1) * FLOOR_H;
+          const ud = { drop, unit, floor: f, stack: stacks[k] };
+          const put = (m, along, out, y) => {
+            m.position.set(ax + dx * tc + ux * along + nx * out, base + y, az + dz * tc + uz * along + nz * out);
+            m.rotation.y = rot; m.userData = ud; tiles.add(m);
+          };
+          if (balcony) {
+            // slab sticking out, glass doors behind, railing in the unit's status colour
+            put(new THREE.Mesh(new THREE.BoxGeometry(Math.max(.5, w), .6, 5), slabMat), 0, 2.5, .3);
+            put(new THREE.Mesh(new THREE.BoxGeometry(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), glassMat), 0, .25, FLOOR_H / 2);
+            put(new THREE.Mesh(new THREE.BoxGeometry(Math.max(.5, w), 3.2, .35), mat(st)), 0, 4.9, 2.2);
+          } else {
+            // status band behind two window columns
+            put(new THREE.Mesh(new THREE.BoxGeometry(Math.max(.5, w), FLOOR_H - 2.2, .3), mat(st)), 0, .2, FLOOR_H / 2);
+            const cols = w > 14 ? 2 : 1, cw = Math.min(5.5, (w - 2) / cols - 1.2);
+            for (let c = 0; c < cols; c++) {
+              const along = cols === 1 ? 0 : (c === 0 ? -w / 4 : w / 4);
+              put(new THREE.Mesh(new THREE.BoxGeometry(Math.max(.8, cw), FLOOR_H - 4.6, .3), glassMat), along, .45, FLOOR_H / 2 + .3);
+            }
+          }
         }
       }
+      (map && map.stacks || []).forEach((s, k) => {
+        const tc = (k + .5) / (map.stacks.length);
+        const acc = (stackSpots[s] = stackSpots[s] || [0, 0, 0]);
+        acc[0] += ax + dx * tc; acc[1] += az + dz * tc; acc[2]++;
+      });
       if (setupMode) {
         const sp = label(String(drop));
         sp.position.set(ax + dx / 2 + nx * 8, bodyH + 8, az + dz / 2 + nz * 8);
         labels.add(sp);
       }
+    });
+    if (!setupMode) Object.entries(stackSpots).forEach(([s, [x, z, n]]) => {
+      // stack number floating over the roof, pulled in from the wall toward the middle of that unit
+      const sp = label('S' + s, true);
+      sp.position.set(x / n * .82, bodyH + 9, z / n * .9);
+      labels.add(sp);
     });
   }
 
