@@ -195,7 +195,7 @@ export function regroup() {
 // ---------- feature switches ----------
 export const FEATURES = [
   ['styles', 'Model styles and quality', 'Building model'], ['sun', 'Live sun and shadows', 'Building model'],
-  ['surroundings', 'Ocean, road, palms, pool and neighbors', 'Building model'], ['stages', 'Swing stages on the model', 'Building model'],
+  ['surroundings', 'Ocean, road, palms, pool and neighbors', 'Building model'], ['jobsite', 'Job site layout (office, cargo, crane, staging)', 'Building model'], ['stages', 'Swing stages on the model', 'Building model'],
   ['wind', 'Wind for the stages', 'Building model'], ['heat', 'Damage heat map', 'Building model'], ['pins', 'Photo pins', 'Building model'],
   ['replay', 'Progress replay', 'Building model'], ['cutaway', 'Floor cutaway', 'Building model'],
   ['closeup', 'Unit close-up', 'Repairs and as-builts'], ['repairs', 'Repair tracking', 'Repairs and as-builts'],
@@ -216,7 +216,10 @@ export const BALCONY_DROPS = new Set(['1', '2', '6', '9', '14', '20', '22', '23'
 /** Every drop that carries this unit's stack (a stack can sit on several drops). */
 export function dropsForUnit(u) {
   const st = stackOf(u);
-  return Object.entries(S.stackMap).filter(([, d]) => (d.stacks || []).includes(st)).map(([k]) => k);
+  const ds = Object.entries(S.stackMap).filter(([, d]) => (d.stacks || []).includes(st)).map(([k]) => k);
+  // balcony drops first, so the close-up opens on the balcony rather than a window wall
+  const bal = d => (S.settings.dropBalcony[d] ? S.settings.dropBalcony[d] !== 'window' : BALCONY_DROPS.has(String(d)));
+  return ds.sort((a, b) => bal(b) - bal(a));
 }
 export function balconyFor(u, drop) {
   const m = S.units[u] || {};

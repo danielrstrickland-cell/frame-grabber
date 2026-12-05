@@ -41,11 +41,12 @@ export function createUnitView(host, { unit, balcony, unitWidth, onPick }) {
   scene.add(sun);
   const under = new THREE.DirectionalLight(0xffffff, .6); under.position.set(d.W / 2, -20, 15); scene.add(under);
 
-  const stucco = new THREE.MeshStandardMaterial({ color: 0xf1ece2, roughness: .92, side: THREE.DoubleSide });
+  const stucco = new THREE.MeshStandardMaterial({ color: 0xf7f7f4, roughness: .92, side: THREE.DoubleSide });
   const slabM = new THREE.MeshStandardMaterial({ color: 0xe2dccd, roughness: .9, side: THREE.DoubleSide });
   const floorM = new THREE.MeshStandardMaterial({ color: 0xd9d3c4, roughness: .95, side: THREE.DoubleSide });
   const glass = new THREE.MeshStandardMaterial({ color: 0x3d6a8a, roughness: .1, metalness: .5, transparent: true, opacity: .8, side: THREE.DoubleSide });
-  const frameM = new THREE.MeshStandardMaterial({ color: 0xf8f8f6, roughness: .5, side: THREE.DoubleSide });
+  const frameM = new THREE.MeshStandardMaterial({ color: 0x3b3229, roughness: .45, metalness: .3, side: THREE.DoubleSide }); // dark bronze, like the site photos
+  const shutterM = new THREE.MeshStandardMaterial({ color: 0xf2f2ee, roughness: .7 });
   const railM = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .35, metalness: .4 });
   const pickables = [];
   const add = (geo, mat, pos, surface, rotX = 0, rotY = 0) => {
@@ -63,6 +64,10 @@ export function createUnitView(host, { unit, balcony, unitWidth, onPick }) {
     add(new THREE.BoxGeometry(sw - .1, .25, .3), frameM, [cx, gy + gh / 2 - .1, .15], d.balcony ? 'slider' : 'window');
     add(new THREE.BoxGeometry(.25, gh, .3), frameM, [cx - sw / 2 + .1, gy, .15], d.balcony ? 'slider' : 'window');
   }
+  // folded accordion hurricane shutters at each end of the sliders
+  if (d.balcony) [sx - .45, W - sx + .45].forEach(x => {
+    for (let k = 0; k < 4; k++) add(new THREE.BoxGeometry(.18, ceil - .6, .35), shutterM, [x + (k - 1.5) * .2, (ceil - .6) / 2, .3 + (k % 2) * .08], 'slider');
+  });
   if (d.balcony) {
     // this balcony's slab: floor on top, edge in front, underside below
     add(new THREE.PlaneGeometry(W, D), floorM, [W / 2, 0, D / 2], 'floor', -Math.PI / 2);
