@@ -16,6 +16,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.effect.BitmapOverlay;
 import androidx.media3.effect.OverlayEffect;
+import androidx.media3.effect.Presentation;
 import androidx.media3.effect.TextureOverlay;
 import androidx.media3.transformer.Composition;
 import androidx.media3.transformer.DefaultEncoderFactory;
@@ -236,6 +237,39 @@ public final class Clips {
                 key = nk;
             }
             return bmp;
+        }
+    }
+
+    /** A 720p H.264 copy for smooth playback when the tablet's web player can't show the original (HEVC, HDR, .mov). */
+    static void proxy(Context ctx, Uri uri, File out, Done done) {
+        try {
+            out.getParentFile().mkdirs();
+            EditedMediaItem edited = new EditedMediaItem.Builder(MediaItem.fromUri(uri))
+                    .setEffects(new Effects(ImmutableList.of(), ImmutableList.of(Presentation.createForHeight(720))))
+                    .build();
+            Composition comp = new Composition.Builder(new EditedMediaItemSequence(edited))
+                    .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                    .build();
+            Transformer tr = new Transformer.Builder(ctx)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .addListener(new Transformer.Listener() {
+                        @Override public void onCompleted(Composition c, ExportResult r) { done.ok(out); }
+                        @Override public void onError(Composition c, ExportResult r, ExportException e) { done.fail(e.getMessage() == null ? "Could not convert" : e.getMessage()); }
+                    })
+                    .build();
+            tr.start(comp, out.getAbsolutePath());
+            Handler h = new Handler(Looper.getMainLooper());
+            ProgressHolder ph = new ProgressHolder();
+            h.postDelayed(new Runnable() {
+                @Override public void run() {
+                    int state = tr.getProgress(ph);
+                    if (state == Transformer.PROGRESS_STATE_NOT_STARTED) return;
+                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) done.progress(ph.progress);
+                    h.postDelayed(this, 700);
+                }
+            }, 700);
+        } catch (Exception e) {
+            done.fail(e.getMessage() == null ? e.toString() : e.getMessage());
         }
     }
 

@@ -41,7 +41,7 @@ export function nativeInfo() {
 }
 
 export const mediaUrl = uri => hasNative ? `/media?k=${nativeInfo().token}&u=${encodeURIComponent(uri)}` : uri;
-export const fileUrl = (rel, bust) => hasNative ? `/file?k=${nativeInfo().token}&p=${encodeURIComponent(rel)}${bust ? '&v=' + bust : ''}` : (mockFiles[rel] || '');
+export const fileUrl = (rel, bust) => hasNative ? `/file?k=${nativeInfo().token}&p=${encodeURIComponent(rel)}${bust ? '&v=' + bust : ''}` : (mockFiles[rel] || rel);
 
 export const N = {
   loadState: () => hasNative ? window.Native.loadState() : (localStorage.getItem('fg-state') || ''),
@@ -76,6 +76,7 @@ export const N = {
   downloadSpeech: () => call('downloadSpeech'),
   transcribe: (uri, startMs, endMs) => call('transcribe', uri, startMs, endMs),
   exportClip: job => call('exportClip', JSON.stringify(job)),
+  makeProxy: (uri, id) => call('makeProxy', uri, id),
 };
 let mockSpeech = false;
 const mockQueue = { waiting: 0, failed: 0, wifi: 0, done: 0 };
@@ -125,5 +126,6 @@ const mock = {
   scanTag(id, uri) { done(id, uri.endsWith('#0') ? { unit: '406', src: 'qr' } : uri.endsWith('#3') ? { unit: '409', src: 'ocr' } : {}, 300); },
   downloadSpeech(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('speech', { pct: p }), 200 * (i + 1))); setTimeout(() => { mockSpeech = true; window.__nativeCb(id, true, true); }, 900); },
   transcribe(id, uri, s, e) { done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
+  makeProxy(id, uri, vid) { [40, 90].forEach((p, i) => setTimeout(() => window.__nativeEvent('proxy', { id: vid, pct: p }), 300 * (i + 1))); done(id, { rel: 'demo.mp4' }, 900); },
   exportClip(id, job) { [30, 70].forEach((p, i) => setTimeout(() => window.__nativeEvent('clip', { pct: p }), 200 * (i + 1))); done(id, { rel: 'clips/' + JSON.parse(job).id + '.mp4', size: 1 }, 800); },
 };

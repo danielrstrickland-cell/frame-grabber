@@ -34,7 +34,8 @@ public class LocalServer extends Thread {
     private static final String TAG = "FG.Server";
     private final Context ctx;
     private final ServerSocket server;
-    private final ExecutorService pool = Executors.newFixedThreadPool(6);
+    // one thread per connection: the video player keeps some open while it buffers, and a fixed pool ran dry
+    private final ExecutorService pool = Executors.newCachedThreadPool();
     public final String token;
 
     public LocalServer(Context ctx, String token) throws IOException {
@@ -146,6 +147,8 @@ public class LocalServer extends Thread {
             if (len < 0) len = fis.getChannel().size() - fd.getStartOffset();
             String type = cr.getType(uri);
             if (type == null) type = mimeFor(uri.getLastPathSegment() == null ? "" : uri.getLastPathSegment());
+            // the web player is happier with .mov from phones when it's called mp4 (same container family)
+            if ("video/quicktime".equals(type)) type = "video/mp4";
             streamRange(out, fis, fd.getStartOffset(), len, type, range, head);
         }
     }
@@ -181,6 +184,8 @@ public class LocalServer extends Thread {
                 return;
             }
         }
+        // answer open-ended ranges in 4 MB pieces; the player asks for the next piece itself
+        if (partial && end - start + 1 > 4L * 1024 * 1024 && (range.endsWith("-") || range.contains("-,"))) end = start + 4L * 1024 * 1024 - 1;
         long count = end - start + 1;
         StringBuilder sb = new StringBuilder();
         sb.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");

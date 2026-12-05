@@ -196,7 +196,23 @@ export function createEditor(ui) {
   });
   vid.addEventListener('play', () => $('tp-play').classList.add('playing'));
   vid.addEventListener('pause', () => $('tp-play').classList.remove('playing'));
-  vid.addEventListener('loadedmetadata', () => { layout(); timeline(); });
+  vid.addEventListener('loadedmetadata', () => { layout(); timeline(); $('ed-msg').hidden = true; });
+  // The tablet's web player can't show some camera files (iPhone HEVC/HDR .mov). Make a 720p playback
+  // copy once; photos and clips still come from the original at full resolution.
+  vid.addEventListener('error', () => {
+    const v = E.video; if (!v || E.mode !== 'video') return;
+    const code = vid.error ? vid.error.code : 0;
+    if (v.proxy && !E.proxyTried) { v.proxy = ''; save(); }
+    if (E.proxyTried) { showMsg('This video won\'t play here (error ' + code + '). Frame grabs still work: drag the timeline and tap Grab photo.'); return; }
+    E.proxyTried = true;
+    showMsg('Getting this video ready to play… 0%');
+    N.makeProxy(v.uri, v.id).then(r => {
+      v.proxy = r.rel; save();
+      if (E.video === v) { vid.src = fileUrl(r.rel, Date.now()); vid.load(); }
+    }).catch(e => showMsg('This video won\'t play here: ' + e.message + '. Frame grabs still work: drag the timeline and tap Grab photo.'));
+  });
+  onNative('proxy', p => { if (E.video && !$('ed-msg').hidden) showMsg('Getting this video ready to play… ' + p.pct + '%'); });
+  const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
   let raf = 0;
   const tick = () => { raf = 0; draw(); playhead(); };
   vid.addEventListener('timeupdate', () => { if (!raf) raf = requestAnimationFrame(tick); });
@@ -401,7 +417,8 @@ export function createEditor(ui) {
     E.mode = 'video'; E.shot = null; E.img = null; E.sel = null; E.undo = []; E.redo = []; E.clipIn = E.clipOut = null;
     if (!E.video || E.video.id !== v.id) {
       E.video = v;
-      vid.src = mediaUrl(v.uri);
+      E.proxyTried = false;
+      vid.src = v.proxy ? fileUrl(v.proxy) : mediaUrl(v.uri);
       vid.load();
     } else E.video = v;
     if (atTime != null) vid.addEventListener('loadedmetadata', () => { vid.currentTime = atTime; }, { once: true });

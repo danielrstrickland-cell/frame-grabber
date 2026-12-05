@@ -393,6 +393,18 @@ public class Bridge {
         });
     }
 
+    /** Playback copy of a video; reuses one already made. Answers {rel}. */
+    @JavascriptInterface public void makeProxy(String cb, String uri, String id) {
+        final String sid = safe(id);
+        final File out = new File(files(), "proxy/" + sid + ".mp4");
+        if (out.isFile() && out.length() > 0) { act.reply(cb, true, "{\"rel\":\"proxy/" + sid + ".mp4\"}"); return; }
+        act.runOnUiThread(() -> Clips.proxy(act, Uri.parse(uri), out, new Clips.Done() {
+            @Override public void ok(File f) { act.reply(cb, true, "{\"rel\":\"proxy/" + sid + ".mp4\"}"); }
+            @Override public void fail(String msg) { out.delete(); act.reply(cb, false, JSONObject.quote(msg)); }
+            @Override public void progress(int pct) { act.event("proxy", "{\"id\":" + JSONObject.quote(sid) + ",\"pct\":" + pct + "}"); }
+        }));
+    }
+
     /** Cuts a clip with its markups burned in; the file lands in the app's clips folder. */
     @JavascriptInterface public void exportClip(String cb, String json) {
         act.runOnUiThread(() -> {
