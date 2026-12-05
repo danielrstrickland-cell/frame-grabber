@@ -713,6 +713,14 @@ public class Bridge {
 
     @JavascriptInterface public void prepStatus(String cb) { bg(io, cb, () -> PrepService.status(act)); }
 
+    /** Opens this app's notification settings, so progress can show in the notification bar. */
+    @JavascriptInterface public void notifSettings() {
+        act.runOnUiThread(() -> {
+            try { act.startActivity(new android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, act.getPackageName())); }
+            catch (Exception ignored) {}
+        });
+    }
+
     /** Deletes every playback copy (the originals are never touched). Returns the bytes freed. */
     @JavascriptInterface public void clearProxies(String cb) {
         bg(io, cb, () -> {

@@ -121,7 +121,9 @@ public class PrepService extends Service {
             used += f.length();
             if (f.length() > 20000 && !f.getName().contains(".part.")) files.put(f.getName());
         }
-        return o.put("used", used).put("free", ctx.getFilesDir().getUsableSpace()).put("files", files);
+        NotificationManager nm = ctx.getSystemService(NotificationManager.class);
+        return o.put("used", used).put("free", ctx.getFilesDir().getUsableSpace()).put("files", files)
+                .put("notif", nm == null || nm.areNotificationsEnabled()).put("alive", self != null);
     }
 
     // ---------- the service ----------
@@ -137,6 +139,7 @@ public class PrepService extends Service {
                 .setOngoing(ongoing)
                 .setOnlyAlertOnce(true);
         if (p > 0 && p < 100) b.setProgress(100, p, false);
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE); // show at once, not after 10 s
         return b.build();
     }
 

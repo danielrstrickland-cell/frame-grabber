@@ -90,6 +90,7 @@ export const N = {
   prepStop: () => call('prepStop'),
   prepStatus: () => call('prepStatus'),
   clearProxies: () => call('clearProxies'),
+  notifSettings: () => { if (hasNative) window.Native.notifSettings(); },
   driveTake: (email, root, folders, prefix) => call('driveTake', email || '', root, JSON.stringify(folders), prefix),
   driveTrash: (email, root, folders, prefix) => call('driveTrash', email || '', root, JSON.stringify(folders), prefix),
   deleteDoc: uri => call('deleteDoc', uri),

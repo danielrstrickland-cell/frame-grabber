@@ -700,6 +700,7 @@ function prepHtml() {
     return `<p><b>Working: ${at} of ${st.total}</b>${st.name ? ' · ' + esc(st.name) : ''}${st.pct ? ' · ' + st.pct + '%' : ''}</p>
       <div class="meter"><i style="width:${st.total ? Math.round(100 * (at - 1 + (st.pct || 0) / 100) / st.total) : 0}%"></i></div>
       <p class="muted small">${st.made || 0} copied · ${st.skipped || 0} didn't need one${st.failed ? ' · ' + st.failed + ' failed' : ''}. It keeps going with the screen off or while you use other apps. Leave the tablet on the charger. Opening a video moves it to the front of the line.</p>
+      ${st.notif === false ? '<p class="small"><b>Notifications are off for this app</b>, so the progress can\'t show in the notification bar. It still runs. <button id="s-notif" class="chip">Allow notifications</button></p>' : '<p class="muted small">To check on it later: swipe down from the top for the Frame Grabber notification, or look for the chip at the top of this app.</p>'}
       <div class="row wrap"><button id="s-prepstop">Stop</button></div>`;
   }
   const mins = todo.reduce((a, v) => a + (v.duration || 0), 0) / 60000, mbps = { '720': 5, s1080: 8, '1080': 16 }[m];
@@ -709,10 +710,19 @@ function prepHtml() {
     <div class="row wrap">${todo.length ? `<button class="go" id="s-prep">Prepare ${todo.length} video${todo.length > 1 ? 's' : ''}</button>` : ''}
     ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
 }
-function paintPrep() { const el = $('prep-card'); if (el) el.innerHTML = prepHtml(); }
+function paintPrep() {
+  const el = $('prep-card'); if (el) el.innerHTML = prepHtml();
+  // a chip in the top bar, on every tab, while the run is going
+  const st = prep || {}, pill = $('top-prep');
+  if (pill) { pill.hidden = !st.running; if (st.running) pill.textContent = `Preparing videos ${(st.total || 0) - (st.left || 0)}/${st.total}${st.pct ? ' · ' + st.pct + '%' : ''}`; }
+}
+let prepWas = false;
 function applyPrep(st) {
   if (!st) return;
   prep = st; let ch = false;
+  if (st.running && !prepWas) logEvent('prep', `run started: ${st.total} videos, ${copyMode()} copies`);
+  if (!st.running && prepWas && st.note) { logEvent('prep', 'run ended: ' + st.note); save(true); }
+  prepWas = !!st.running;
   // copies on the tablet, by file name: finds them again even if the app was closed while they were made
   const have = new Set(st.files || []);
   if (st.files) Object.values(S.videos).forEach(v => ['720', 's1080', '1080'].forEach(m => {
@@ -731,6 +741,8 @@ function applyPrep(st) {
 }
 const prepPoll = () => N.prepStatus().then(applyPrep).catch(() => {});
 onNative('prep', applyPrep);
+onNative('proxy', p => { if (prep && prep.running) { prep.pct = p.pct; paintPrep(); } });
+$('top-prep').addEventListener('click', () => { openSecs.add('videos'); ui.showView('settings'); });
 setTimeout(prepPoll, 1200);
 
 function sec(id, title, sub, body) {
@@ -912,6 +924,7 @@ $('settings').addEventListener('click', async e => {
     try { applyPrep(await N.prepStart(jobs)); ui.toast('Started. You can turn the screen off: it keeps going'); } catch (x) { ui.toast('Could not start: ' + x.message); }
     return;
   }
+  if (b.id === 's-notif') { N.notifSettings(); return; }
   if (b.id === 's-prepstop') { try { applyPrep(await N.prepStop()); } catch (x) {} setTimeout(prepPoll, 1500); return; }
   if (b.id === 's-prepdel') {
     if (!delArmed) { delArmed = true; paintPrep(); setTimeout(() => { delArmed = false; paintPrep(); }, 4000); return; }

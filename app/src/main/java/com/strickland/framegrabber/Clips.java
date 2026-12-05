@@ -264,6 +264,8 @@ public final class Clips {
                 if (fr != null) fps = Double.parseDouble(fr);
             } catch (Exception ignored) {
             } finally { try { r.release(); } catch (Exception ignored) {} }
+            // the real frame rate (iPhone files often leave the field above empty): a 60 fps video can be copied at twice the speed
+            try { double real = Media.probe(ctx, uri).optDouble("fps", 0); if (real > 1) fps = real; } catch (Exception ignored) {}
             final boolean big = Math.min(w, h) > 1080;
             final int sw = big ? (w >= h ? w * 1080 / h : 1080) : w, sh = big ? (w >= h ? 1080 : h * 1080 / w) : h;
             int bitrate = (int) Math.min(40_000_000L, Math.max(12_000_000L, (long) (sw * (long) sh * Math.min(60, Math.max(24, fps)) * 0.1)));
