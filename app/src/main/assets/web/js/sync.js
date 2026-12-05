@@ -37,6 +37,8 @@ export function ingest(data, from) {
   const stages = stagesFrom(data.rstages);
   if (stages) S.settings.stages = stages;
   S.field = { items: data.items, drops: data.drops, at: Date.now(), exported: data.exported, from };
+  // shutters, screens and door/window replacement per unit opening (field app v81 on); absent in older sync files
+  if (Array.isArray(data.openings)) S.field.openings = data.openings.map(o => ({ ...o, dropNum: String((data.drops[o.drop] || {}).num || '') }));
   let added = 0, updated = 0;
   Object.entries(data.repairs).forEach(([fid, fr]) => {
     if (!fr) return;

@@ -1,4 +1,4 @@
-import { findDuplicates, logEvent, codeOf } from './state.js';
+import { findDuplicates, logEvent, codeOf, openingLines } from './state.js';
 import { ask, collect, pending as aiPending, ready as aiReady } from './claude.js';
 import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
   FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
@@ -338,6 +338,7 @@ function renderUnitCard() {
     ${meta.doneNote ? `<div class="small muted">${esc(meta.doneNote)}</div>` : ''}
     <div class="stats"><div><b>${vids.length}</b>videos</div><div><b>${shots.length}</b>photos</div><div><b>${clips}</b>clips</div><div><b>${on('repairs') ? reps.length : calls}</b>${on('repairs') ? 'repairs' : 'callouts'}</div></div>
     ${on('access') && (acc.key || acc.pets || acc.call || acc.away || acc.note) ? `<div class="bcard"><h4>Access</h4>${[acc.key ? 'Key: ' + esc(acc.key) : '', acc.pets ? 'Pets' : '', acc.call ? 'Call first' : '', acc.away ? 'Resident away' : '', esc(acc.note || '')].filter(Boolean).join(' · ')}</div>` : ''}
+    ${openingLines(u).length ? `<div class="bcard"><h4>Shutters, screens, doors · from the field app</h4>${openingLines(u).map(l => `<div class="small">${esc(l)}</div>`).join('')}</div>` : ''}
     ${on('claude') && meta.aiSummary ? `<div class="bcard"><h4>✦ Claude's summary · goes in the next PDF</h4><div class="small">${esc(meta.aiSummary)}</div></div>` : ''}
     ${on('claude') && aiPending().some(([, p]) => p.kind === 'summary' && p.ref === u) ? '<div class="small muted">✦ Waiting for Claude (field app)…</div>' : ''}
     ${shots.length ? `<div class="thumbs">${shots.map(s => `<div class="t${s.saved ? '' : ' unsaved'}" data-shot="${esc(s.id)}"><img loading="lazy" src="${esc(fileUrl(s.final || s.raw, s.finalAt || 1))}" alt=""><span>${s.seq}</span></div>`).join('')}</div>` : ''}
@@ -452,6 +453,7 @@ async function makePdf(u, btn) {
       try { const url = building.snapshot(u); data.model = await N.saveImage('model/Unit' + u + '.jpg', url.split(',')[1]); } catch (x) { console.warn('snapshot', x); }
     }
     if (on('claude') && S.units[u] && S.units[u].aiSummary) data.summary = S.units[u].aiSummary;
+    if (openingLines(u).length) data.openings = openingLines(u);
     const rel = await N.unitPdf(data);
     const m = unitMeta(u);
     m.pdf = rel; m.pdfAt = Date.now(); m.pdfExported = false;

@@ -3,7 +3,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { Sky } from '../vendor/Sky.js';
-import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today, repairColor, balconyFor, dropsForUnit, codeOf } from './state.js';
+import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today, repairColor, balconyFor, dropsForUnit, codeOf, openingsFor } from './state.js';
 import { P, OUTLINE, DROPS, FLOOR_H, inside, dropWall } from './plan.js';
 export { DROPS };
 
@@ -468,6 +468,13 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const labels = new THREE.Group(); scene.add(labels);
   const rigs = new THREE.Group(); scene.add(rigs);
   const pins = new THREE.Group(); scene.add(pins);
+  // a weather wall: sheathing that fills an opening while its door or window is out
+  const plyMat = new THREE.MeshStandardMaterial({ roughness: .85, map: canvasTex(128, 128, (g, w, h) => {
+    g.fillStyle = '#c9a36a'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(${90 + i % 60},${60 + i % 40},20,.10)`; g.fillRect((i * 37) % w, (i * 53) % h, 18 + i % 30, 1.5); }
+    g.strokeStyle = 'rgba(70,45,15,.55)'; g.lineWidth = 2; g.strokeRect(1, 1, w - 2, h - 2); g.beginPath(); g.moveTo(w / 2, 0); g.lineTo(w / 2, h); g.stroke();
+  }) });
+  plyMat.userData.keepEnv = true;
   // ---------- repairs on the facade: each one where it is, at its size, in its stage colour ----------
   const repMarks = new THREE.Group(); scene.add(repMarks);
   const repMats = {}, repTex = {}, repSp = {}, edgeGeo = {};
@@ -619,11 +626,14 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
             dummy.rotation.set(0, rot + (yaw || 0), 0); dummy.scale.set(sx, sy, sz); dummy.updateMatrix(); list.push(dummy.matrix.clone());
           };
           const hash = (f * 31 + k * 17 + (+drop || 7) * 13) % 97;
-          // only some units have storm shutters (which ones isn't recorded yet, so a steady scatter of about one in four)
-          const hasShut = ((f * 5 + (+stacks[k] || 0) * 3) % 11) < 3;
+          // storm shutters and weather walls as logged in the field app; until a sync carries them, a steady scatter of about one unit in four
+          const ops = unit ? openingsFor(unit, drop, balcony) : null;
+          const hasShut = ops ? ops.some(o => o.shut && o.shut.st === 'in') : ((f * 5 + (+stacks[k] || 0) * 3) % 11) < 3;
+          const wallUp = !!ops && ops.some(o => o.rep && (o.rep.st === 'wall' || o.rep.st === 'new'));
           if (balcony) {
             put(new THREE.Mesh(box(Math.max(.5, w), .7, 5.5), slabMat), 0, 2.75, .35, true);
             put(new THREE.Mesh(box(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : showG ? (w > 16 ? glass4 : glass2) : glassMat), 0, .25, FLOOR_H / 2);
+            if (wallUp) put(new THREE.Mesh(box(Math.max(.5, w - 1.3), FLOOR_H - 2.6, .25), plyMat), 0, .55, FLOOR_H / 2 + .2, true); // weather wall where the sliders came out
             // side knee walls and the front railing in the unit's colour
             if (showG) {
               // the slab above keeps the top of the opening in shade; the side walls a little too
@@ -645,6 +655,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
             for (let c = 0; c < cols; c++) {
               const along = cols === 1 ? 0 : (c === 0 ? -w / 4 : w / 4);
               const wh = FLOOR_H - 4.6, hw = (hash + c * 5) % 10;
+              if (wallUp) put(new THREE.Mesh(box(Math.max(1, cw) + 1.4, wh + 1.4, .2), plyMat), along, f === FLOORS && showG && natural ? 2.35 : .72, FLOOR_H / 2 + .3, true); // weather wall over the window opening
               if (showG && natural && f === FLOORS && cw > 2.5) {
                 // top floor: each window sits in a boxed bay that stands out from the wall, with a wider window in it
                 inst(trims, along, 1.1, FLOOR_H / 2 + .25, cw + 3.4, FLOOR_H - 2.7, 2.2);

@@ -135,6 +135,13 @@ public final class Pdfs {
             y += 8;
             y += text(c, summary, ink, M, y, W - 2 * M) + 16;
         }
+        org.json.JSONArray ops = j.optJSONArray("openings");
+        if (ops != null && ops.length() > 0) {
+            c.drawText("Shutters, screens and doors", M, y, inkB);
+            y += 8;
+            for (int i = 0; i < ops.length(); i++) y += text(c, "\u2022 " + ops.optString(i), ink, M, y, W - 2 * M) + 4;
+            y += 12;
+        }
         c.drawText("Damage summary", M, y, inkB);
         y += 8;
         Paint thin = new Paint();

@@ -89,6 +89,11 @@ Read this first and open only the files the task touches.
   raised white surrounds, boxed bays with wider windows on the top floor (`winTop`), accordion storm shutters on about one unit in four
   (`hasShut`; real per-unit data not recorded yet; D R removes shutters where needed and installs none), clipped hedges. Surrounds, bays and
   shutter blades are two InstancedMeshes built in `rebuild()` (`inst`, `setDetail`). All styles: hipped pool house roof, louvered doors, navy umbrellas.
+  Repairs on the facade (fg-31, every style, Status and Repairs views): `repairMark()` maps a close-up pin `{s, p}` (feet; x along the wall,
+  y up from the balcony floor, z out) onto the unit's tile (`sgn` = which way +x runs seen from outside), true size, stage colour, numbered
+  badge that grows with distance (`sizeBadges`). No pin = surface guessed from the text (`guessSurface`), dashed outline. Tap → `onRepair`.
+  Shutters and weather walls come from the field app (`openingsFor`): shutters only where "In place", plywood (`plyMat`) while a weather
+  wall is up; the one-in-four scatter is only used until a sync file carries `openings`.
 - `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
   walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
 - `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.
@@ -113,6 +118,10 @@ Read this first and open only the files the task touches.
   one, and folds in `tab_*` repairs from the tablet. Tablet keeps pins, sizes, photos; field app keeps what it typed.
 - Reads Drive files with `download_file_content` (byte exact). `read_file_content` lags on new files and escapes markdown
   (`\[`), so it's only the fallback (unescaped).
+- v81: each unit portion (collection `units`, id `p-<unit>-<area>`) also has `shut` {st none/no/in/removed, date, removed, by, notified, notes},
+  `rep` {st none/wall/new/done, up, in, down, notes} and `scr.st` can be `back` (reinstalled, `scr.back`). Rule: shutters taken off are never
+  put back by D R; screens are; a weather wall stands in while a slider or window is replaced. The sync file carries them as `openings`
+  [{unit, area, drop (field id), door, shut, scr, rep}]; the tablet shows them on the unit card, the model and the unit PDF (`openingLines`).
 - "Claude helper for the tablet" (same card): every 90 s while open with sync on, answers FG requests with `sample.json`.
 - v79: `SITE_LOOK` (what the building, shutters, spray marks, shoring and rigging look like, learned from the job photos) goes into photo
   sorting (`aiContext`) and the helper's note/summary prompts; the tag prompt knows blue marks "D6 / 4 / A" = drop, floor, balcony letter

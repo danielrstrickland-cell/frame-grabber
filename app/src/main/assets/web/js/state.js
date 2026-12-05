@@ -236,6 +236,31 @@ export function balconyFor(u, drop) {
   return types.find(t => t.id === tid) || types[0] || null;
 }
 
+// ---------- shutters, screens, door and window replacement (logged in the field app) ----------
+/** null until a sync file that carries them has arrived; then the list for this unit (and this drop, when given). */
+export function openingsFor(u, drop, balcony) {
+  const all = S.field && S.field.openings; if (!Array.isArray(all)) return null;
+  return all.filter(o => String(o.unit) === String(u) && (drop == null || (o.dropNum ? o.dropNum === String(drop) : !!o.door === !!balcony)));
+}
+const md = d => (d ? ' ' + String(d).slice(5).replace('-', '/') : '');
+/** Plain lines for the unit card and the unit report. */
+export function openingLines(u) {
+  const out = [];
+  (openingsFor(u) || []).forEach(o => {
+    const at = (o.area || (o.door ? 'Balcony door' : 'Window')) + ': ', s = o.shut, c = o.scr, r = o.rep;
+    if (s && s.st === 'no') out.push(at + 'no storm shutters as found' + md(s.date) + '.');
+    if (s && s.st === 'in') out.push(at + 'storm shutters in place as found' + md(s.date) + ', left in place.');
+    if (s && s.st === 'removed') out.push(at + 'storm shutters were in place as found; removed by D R' + md(s.removed || s.date) + (s.notified ? ', notice given' + md(s.notified) : '') + '. D R does not reinstall shutters: the owner arranges that.');
+    if (c && c.st === 'done') out.push(at + 'screens removed and stored' + md(c.date) + '; to be reinstalled.');
+    if (c && c.st === 'back') out.push(at + 'screens removed' + md(c.date) + ' and reinstalled' + md(c.back) + '.');
+    if (c && c.st === 'blocked') out.push(at + 'screens could not be removed yet.');
+    if (r && r.st === 'wall') out.push(at + 'old unit taken out, weather wall up' + md(r.up) + '.');
+    if (r && r.st === 'new') out.push(at + 'new unit installed' + md(r.in) + ', weather wall still up.');
+    if (r && r.st === 'done') out.push(at + 'replaced' + md(r.in) + ', weather wall taken down' + md(r.down) + '.');
+  });
+  return out;
+}
+
 // ---------- repairs ----------
 export const stagesList = () => (S.settings.stages && S.settings.stages.length > 1 ? S.settings.stages : DEFAULT_STAGES);
 const STAGE_COLORS = ['#888780', '#e24b4a', '#f29a1f', '#378add', '#5aa02c'];
