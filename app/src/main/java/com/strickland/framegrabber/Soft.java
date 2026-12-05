@@ -33,7 +33,20 @@ final class Soft {
     static volatile String last = "";
 
     /** Stops the job that is running (its copy is thrown away). */
-    static void cancel() { try { FFmpegKit.cancel(); } catch (Throwable ignored) {} }
+    private static volatile long curId;        // the FFmpeg session that is running
+    private static volatile boolean cancelled; // Stop was pressed: no more tries for this copy
+    private static volatile int hwStalls;      // times the tablet's own encoder stopped responding
+    private static final long STALL_MS = 180_000;
+    private static final String STOPPED = "stopped with the Stop button";
+
+    /** Stop the job that is running. The session has to be named: a plain cancel() does not reach one started on another thread. */
+    static void cancel() {
+        cancelled = true;
+        long id = curId;
+        try { if (id > 0) FFmpegKit.cancel(id); } catch (Throwable ignored) {}
+        try { FFmpegKit.cancel(); } catch (Throwable ignored) {}
+    }
+    static void resume() { cancelled = false; }
 
     private static String input(Context ctx, Uri uri) {
         if ("file".equals(uri.getScheme())) return uri.getPath();
@@ -46,6 +59,11 @@ final class Soft {
             final ArrayDeque<String> tail = new ArrayDeque<>();
             final CountDownLatch done = new CountDownLatch(1);
             final FFmpegSession[] res = new FFmpegSession[1];
+            final long[] beat = {System.currentTimeMillis()};
+            final int[] at = {0};
+            final long[] seen = {-1};
+            stalled = false;
+            if (cancelled) throw new Exception(STOPPED);
             FFmpegSession started = FFmpegKit.executeWithArgumentsAsync(args.toArray(new String[0]),
                     s -> { res[0] = s; done.countDown(); },
                     log -> {
@@ -57,15 +75,28 @@ final class Soft {
                     },
                     st -> {
                         lastFrames = st.getVideoFrameNumber();
-                        if (p != null && durMs > 0) p.pct((int) Math.max(0, Math.min(99, st.getTime() * 100 / durMs)));
+                        // only real progress counts: a stuck FFmpeg can keep reporting the same numbers
+                        long mark = st.getVideoFrameNumber() * 31L + (long) st.getTime() + st.getSize();
+                        if (mark != seen[0]) { seen[0] = mark; beat[0] = System.currentTimeMillis(); }
+                        if (durMs > 0) at[0] = (int) Math.max(0, Math.min(99, st.getTime() * 100 / durMs));
+                        if (p != null && durMs > 0) p.pct(at[0]);
                     });
-            if (timeoutSec > 0) {
-                if (!done.await(timeoutSec, TimeUnit.SECONDS)) {
-                    FFmpegKit.cancel(started.getSessionId());
-                    done.await(10, TimeUnit.SECONDS);
-                    throw new Exception("took longer than " + timeoutSec + " s");
+            curId = started.getSessionId();
+            // watch it: FFmpeg can stop responding (seen at the very end of a file), and nothing else would ever give up on it
+            final long began = System.currentTimeMillis();
+            try {
+                while (!done.await(2, TimeUnit.SECONDS)) {
+                    long now = System.currentTimeMillis();
+                    String why = cancelled ? STOPPED
+                            : timeoutSec > 0 && now - began > timeoutSec * 1000 ? "took longer than " + timeoutSec + " s"
+                            : now - beat[0] > STALL_MS ? "stopped responding at " + at[0] + "% (" + (now - began) / 1000 + " s in)" : null;
+                    if (why == null) continue;
+                    try { FFmpegKit.cancel(started.getSessionId()); } catch (Throwable ignored) {}
+                    boolean ended = done.await(12, TimeUnit.SECONDS);
+                    if (!cancelled && !ended) stalled = true;
+                    throw new Exception(cancelled ? STOPPED : why + (ended ? "" : ", and would not stop"));
                 }
-            } else done.await();
+            } finally { curId = 0; }
             FFmpegSession s = res[0];
             if (s != null && ReturnCode.isSuccess(s.getReturnCode())) return;
             StringBuilder sb = new StringBuilder();
@@ -98,6 +129,7 @@ final class Soft {
     static final String ENGINE = "ff6.0";
     private static final String PREFS = "tune";
     private static volatile int lastFrames;
+    private static volatile boolean stalled; // the last run had to be abandoned
 
     /** The kind of job a tuning belongs to: source size and frame rate, and what is being made. */
     private static String kind(int srcShort, double srcFps, int maxShort, int fpsCap) {
@@ -108,7 +140,7 @@ final class Soft {
     /** Decoder options for a tuning name: "skip" = leave out frames nothing depends on, "t4"/"t6" = that many threads. */
     private static List<String> pre(String tune) {
         List<String> a = new ArrayList<>();
-        if (tune.contains("skip")) a.addAll(Arrays.asList("-skip_frame", "nonref"));
+        if (tune.contains("skip")) a.addAll(Arrays.asList("-skip_frame", "noref"));
         if (tune.contains("t4")) a.addAll(Arrays.asList("-threads", "4"));
         if (tune.contains("t6")) a.addAll(Arrays.asList("-threads", "6"));
         return a;
@@ -149,7 +181,7 @@ final class Soft {
             // does leaving out the frames nothing depends on give half the frames? (decode only, nothing written)
             try {
                 lastFrames = 0;
-                exec(new ArrayList<>(Arrays.asList("-hide_banner", "-skip_frame", "nonref", "-ss", secs(ss), "-t", secs(len), "-i", input(ctx, uri),
+                exec(new ArrayList<>(Arrays.asList("-hide_banner", "-skip_frame", "noref", "-ss", secs(ss), "-t", secs(len), "-i", input(ctx, uri),
                         "-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-f", "null", "-")), 0, null, 600);
                 double all = len / 1000.0 * srcFps, got = lastFrames;
                 if (got >= all * 0.4 && got <= all * 0.62) { vars.add("skip"); vars.add("skip t6"); }
@@ -171,7 +203,7 @@ final class Soft {
             } catch (Exception e) { rep.append(words(v)).append(": failed · "); }
         }
         tmp.delete();
-        if (bestT == Double.MAX_VALUE) return canSkip ? "skip" : ""; // nothing could be timed: the usual way, and test again next time
+        if (bestT == Double.MAX_VALUE) return ""; // nothing could be timed: the usual way, and test again next time
         rep.append("fastest: ").append(words(best)).append(String.format(Locale.US, " (%.1fx the length of the video)", bestT / (len / 1000.0)));
         sp.edit().putString(key, best).putString(key + "|test", rep.toString()).apply();
         return best;
@@ -184,7 +216,7 @@ final class Soft {
             java.util.Map<String, ?> all = ctx.getSharedPreferences(PREFS, 0).getAll();
             for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
                 String k = e.getKey();
-                if (k.contains("|")) continue;
+                if (k.contains("|") || k.equals("v")) continue;
                 o.put(k, new org.json.JSONObject().put("way", words(String.valueOf(e.getValue())))
                         .put("test", String.valueOf(all.get(k + "|test") == null ? "" : all.get(k + "|test")))
                         .put("speed", String.valueOf(all.get(k + "|speed") == null ? "" : all.get(k + "|speed"))));
@@ -205,14 +237,17 @@ final class Soft {
         String rate = maxShort <= 720 ? "5M" : maxShort <= 1080 ? (fpsCap > 0 && fpsCap < 60 ? "8M" : "16M") : "30M";
         // 60 fps iPhone video carries every other frame as one nothing else depends on: for a 30 fps copy the
         // decoder can skip those outright, which is close to half the work
+        if (lenMs > 0) synchronized (ONE) { cancelled = false; } // a clip cut is its own job; waits for a copy that is being stopped
         final boolean canSkip = fpsCap > 0 && fpsCap <= 30 && srcFps >= 50;
         final long began = System.currentTimeMillis();
         String[][] encs = {
                 {"h264_mediacodec", "nv12", "-b:v", rate},
                 {"libopenh264", "yuv420p", "-b:v", rate},
                 {"mpeg4", "yuv420p", "-q:v", "4"}};
-        String tune = canSkip ? "skip" : "", key = null;
+        String tune = "", key = null; // "every other frame" only once a speed test has shown it works on this kind of video
         android.content.SharedPreferences sp = ctx.getSharedPreferences(PREFS, 0);
+        // fg-30: the "every other frame" option was misnamed until now, so earlier speed tests never really tried it
+        if (sp.getInt("v", 0) < 2) sp.edit().clear().putInt("v", 2).apply();
         if (lenMs <= 0 && srcShort > 0) {
             key = kind(srcShort, srcFps, maxShort, fpsCap);
             String saved = sp.getString(key, null);
@@ -223,6 +258,8 @@ final class Soft {
         List<String> fails = new ArrayList<>();
         out.getParentFile().mkdirs();
         for (String[] e : encs) {
+            if (cancelled) break;
+            if (hwStalls >= 2 && "h264_mediacodec".equals(e[0])) { fails.add(e[0] + ": left out, it stopped responding twice"); continue; }
             try {
                 encode(ctx, uri, out, p, maxShort, fpsCap, lenMs > 0 ? lenMs : durMs, ssMs, lenMs, e, tune);
                 if (p != null) p.pct(100);
@@ -233,11 +270,14 @@ final class Soft {
                 if (key != null && durMs > 20_000) sp.edit().putString(key + "|speed", String.format(Locale.US, "%.1f", took * 1000.0 / durMs)).apply();
                 return;
             } catch (Exception x) {
+                if (STOPPED.equals(x.getMessage())) { out.delete(); throw x; }
                 fails.add(e[0] + ": " + x.getMessage());
+                if (stalled && "h264_mediacodec".equals(e[0])) hwStalls++;
                 if (p != null) p.pct(0);
             }
         }
         out.delete();
+        if (cancelled) throw new Exception(STOPPED);
         throw new Exception(String.join("  |  ", fails));
     }
 
@@ -245,6 +285,7 @@ final class Soft {
 
     /** One frame as a JPEG. exact = the frame at that time (decodes from the key frame before it); otherwise the nearest key frame (fast). */
     static void frame(Context ctx, Uri uri, long timeMs, File out, int maxSide, boolean exact) throws Exception {
+        synchronized (ONE) { cancelled = false; } // a frame grab is its own job; waits for a copy that is being stopped
         out.getParentFile().mkdirs();
         out.delete();
         List<String> a = new ArrayList<>(Arrays.asList("-y", "-hide_banner"));

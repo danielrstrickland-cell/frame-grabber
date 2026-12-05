@@ -690,7 +690,7 @@ function fillList() {
 }
 const codesReady = () => !!((S.field && S.field.items && S.field.items.length) || (S.settings.codes && S.settings.codes.length));
 // ----- prepare all videos: playback copies made in the background (a service keeps going with the screen off) -----
-let prep = null, delArmed = false;
+let prep = null, delArmed = false, prepStopping = false;
 const copyMode = () => ({ quick: '720', sharp: 's1080', full: '1080' }[S.settings.copyQuality] || 's1080');
 const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round((b || 0) / 1e6) + ' MB';
 // smallest first, so the most videos are ready soonest (the 4K ones take the longest)
@@ -703,7 +703,7 @@ function prepHtml() {
       <div class="meter"><i style="width:${st.total ? Math.round(100 * (at - 1 + (st.pct || 0) / 100) / st.total) : 0}%"></i></div>
       <p class="muted small">${st.made || 0} copied · ${st.skipped || 0} didn't need one${st.failed ? ' · ' + st.failed + ' failed' : ''}. It keeps going with the screen off or while you use other apps. Leave the tablet on the charger. Opening a video moves it to the front of the line.</p>
       ${st.notif === false ? '<p class="small"><b>Notifications are off for this app</b>, so the progress can\'t show in the notification bar. It still runs. <button id="s-notif" class="chip">Allow notifications</button></p>' : '<p class="muted small">To check on it later: swipe down from the top for the Frame Grabber notification, or look for the chip at the top of this app.</p>'}
-      <div class="row wrap"><button id="s-prepstop">Stop</button></div>`;
+      <div class="row wrap"><button id="s-prepstop"${prepStopping ? ' disabled' : ''}>${prepStopping ? 'Stopping… a few seconds' : 'Stop'}</button></div>`;
   }
   const mins = todo.reduce((a, v) => a + (v.duration || 0), 0) / 60000, mbps = { '720': 5, s1080: 8, '1080': 16 }[m];
   return `<p class="muted small">iPhone HDR videos need a playback copy, and making one takes a few minutes per video. This makes them all in one go, in the background: you can turn the screen off or use other apps. Videos that already play are skipped. Best left overnight on the charger.</p>
@@ -735,6 +735,7 @@ function applyPrep(st) {
   // the speed test results go in the log once each, so they can be read from the Drive backup
   Object.entries(st.learned || {}).forEach(([k, v]) => { const sig = k + v.test; if (v.test && !seenTests.has(sig) && !(S.log || []).some(e => e.kind === 'speed' && e.text.indexOf(v.test) >= 0)) { seenTests.add(sig); logEvent('speed', k + ' → ' + v.test); } });
   prepWas = !!st.running;
+  if (!st.running) prepStopping = false;
   // copies on the tablet, by file name: finds them again even if the app was closed while they were made
   const have = new Set(st.files || []);
   if (st.files) Object.values(S.videos).forEach(v => ['720', 's1080', '1080'].forEach(m => {
@@ -939,7 +940,11 @@ $('settings').addEventListener('click', async e => {
   }
   if (b.id === 's-notif') { N.notifSettings(); return; }
   if (b.id === 's-tune') { try { applyPrep(await N.tuneReset()); ui.toast('The next long video of each kind gets tested again'); } catch (x) {} return; }
-  if (b.id === 's-prepstop') { try { applyPrep(await N.prepStop()); } catch (x) {} setTimeout(prepPoll, 1500); return; }
+  if (b.id === 's-prepstop') {
+    prepStopping = true; paintPrep(); logEvent('prep', 'stop pressed' + (prep && prep.name ? ' during ' + prep.name + ' at ' + (prep.pct || 0) + '%' : ''));
+    try { applyPrep(await N.prepStop()); } catch (x) {}
+    [1500, 5000, 15000].forEach(ms => setTimeout(prepPoll, ms)); return;
+  }
   if (b.id === 's-prepdel') {
     if (!delArmed) { delArmed = true; paintPrep(); setTimeout(() => { delArmed = false; paintPrep(); }, 4000); return; }
     delArmed = false;

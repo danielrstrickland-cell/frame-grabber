@@ -40,6 +40,9 @@ Read this first and open only the files the task touches.
   (`kind()`: engine, 4K/1080p, 60/30 fps, target) and keeps the fastest in SharedPreferences "tune"; whole-copy speeds are recorded too
   (`learned()`, shown in Settings, logged as kind `speed`). Baseline on FFmpeg 6.0: a 1080p60 video copied at 3.4x its length (every frame).
   `copy()` (software decode → h264_mediacodec, then libopenh264, then mpeg4), `frame()` (one JPEG, exact or key frame).
+  fg-30: the decoder option is `-skip_frame noref` ("nonref" is rejected: "[Eval] Undefined constant", which made every "skip" copy fail);
+  `exec()` watches each run (no real progress for 180 s = abandoned, next encoder; two stalls of h264_mediacodec = left out);
+  `cancel()` must name the session (`curId`): a plain `FFmpegKit.cancel()` did not stop a running copy. Stop throws `STOPPED`.
   The fallback for playback copies (`Clips.proxy`), frame grabs (`Bridge.grab`), tag frames (`Media.frameAt`) and clip cuts (`Clips.export`).
 - `PrepService` — foreground service (specialUse) + wake lock so copies keep going with the screen off. Runs the "Prepare all
   videos" queue (`prepStart/prepStop/prepStatus`; probes each video, copies only HDR / Dolby Vision ones, stops under 1.5 GB free)

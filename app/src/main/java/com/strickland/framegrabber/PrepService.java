@@ -60,6 +60,7 @@ public class PrepService extends Service {
             if (!running) { results = new JSONObject(); total = made = skipped = failed = 0; endNote = ""; }
             for (int i = 0; i < jobs.length(); i++) { queue.add(jobs.getJSONObject(i)); total++; }
             stopAsked = false;
+            Soft.resume();
             running = true;
         }
         ctx.startForegroundService(new Intent(ctx, PrepService.class));
@@ -73,6 +74,7 @@ public class PrepService extends Service {
     /** A single copy is being made for the editor: stay alive until release(). */
     static void hold(Context ctx) {
         synchronized (LOCK) { holds++; }
+        if (!running) Soft.resume(); // a Stop from an earlier run must not block a copy asked for now
         try { ctx.startForegroundService(new Intent(ctx, PrepService.class)); } catch (Exception ignored) {}
     }
 
