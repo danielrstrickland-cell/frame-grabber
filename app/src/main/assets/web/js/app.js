@@ -216,11 +216,17 @@ async function rescan(quiet) {
   scanning = true; $('src-scan').textContent = 'Scanning…';
   const fresh = [];
   try {
+    // the same file reached through another folder (SD card added twice, a subfolder) is the same video:
+    // match on name + size so it isn't read again
+    const byFile = {};
+    Object.values(S.videos).forEach(v => { if (v.size) byFile[v.name + '|' + v.size] = v; });
     for (const src of S.settings.sources) {
       let list = [];
       try { list = await N.listVideos(src.tree); } catch (e) { ui.toast(`Can't read ${src.name}: ${e.message}`); continue; }
       list.forEach(f => {
         const id = 'v' + hash(f.uri);
+        const same = !S.videos[id] && byFile[f.name + '|' + f.size];
+        if (same) { if (same.uri !== f.uri) { same.uri = f.uri; } return; }
         if (!S.videos[id]) { S.videos[id] = { id, uri: f.uri, name: f.name, folder: f.folder, size: f.size, modified: f.modified, start: f.modified, duration: 0, unit: '', tagSrc: '', anns: [], clips: [], probed: false, qr: false }; fresh.push(S.videos[id]); }
       });
     }
@@ -232,6 +238,7 @@ async function rescan(quiet) {
         v.start = p.recorded ? p.recorded : (v.modified - v.duration);
         v.probed = true;
       } catch (e) { v.probed = true; }
+      save();
     }
     regroup(); save(); renderVideos();
     const toRead = Object.values(S.videos).filter(v => !v.qr && v.tagSrc !== 'you');
@@ -259,6 +266,7 @@ async function readQr(list, quiet) {
         if (t && t.unit) { v.unit = t.unit; v.tagSrc = 'voice'; found++; }
       }
     } catch (e) { v.qr = true; }
+    save(); // keep each answer as it comes, so leaving the app mid-way doesn't mean reading these again
     renderVideos();
   }
   btn.textContent = 'Read unit tags';
