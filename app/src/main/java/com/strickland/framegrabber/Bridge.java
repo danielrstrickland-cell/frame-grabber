@@ -354,6 +354,36 @@ public class Bridge {
         return null;
     }
 
+    // ---------- duplicates and the trash ----------
+    /** A fingerprint of a video: size plus a hash of its first and last megabyte. Same file, same print. */
+    @JavascriptInterface public void fingerprint(String cb, String uri) {
+        bg(scan, cb, () -> {
+            Uri u = Uri.parse(uri);
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-1");
+            long size;
+            try (android.os.ParcelFileDescriptor pfd = cr().openFileDescriptor(u, "r");
+                 FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
+                 java.nio.channels.FileChannel ch = in.getChannel()) {
+                size = pfd.getStatSize() > 0 ? pfd.getStatSize() : ch.size();
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(1024 * 1024);
+                long[] at = {0, Math.max(0, size - buf.capacity())};
+                for (long pos : at) {
+                    buf.clear();
+                    int n = ch.read(buf, pos);
+                    if (n > 0) md.update(buf.array(), 0, n);
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.substring(0, 20) + ":" + size;
+        });
+    }
+
+    /** Deletes a video file for good (from the SD card or folder it's in). */
+    @JavascriptInterface public void deleteDoc(String cb, String uri) {
+        bg(io, cb, () -> DocumentsContract.deleteDocument(cr(), Uri.parse(uri)));
+    }
+
     // ---------- the phone's own video player (under the page) ----------
     @JavascriptInterface public void nvOpen(String id, String uri, String mode) { act.runOnUiThread(() -> act.nativeVideo.open(id, uri, mode)); }
     @JavascriptInterface public void nvPlay() { act.runOnUiThread(() -> act.nativeVideo.play()); }

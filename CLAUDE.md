@@ -64,6 +64,11 @@ Read this first and open only the files the task touches.
 - `js/sync.js` — field app sync: reads newest "La Palma sync*.json" from Drive `App sync` (or its backup file in a
   tablet folder); writes "Frame Grabber repairs.json" back (text/plain) when switched on.
 - `js/native.js` — bridge wrapper and the browser mock.
+- Duplicates: `Bridge.fingerprint` (size + SHA-1 of first/last MB) during rescan; `findDuplicates()` in state.js also
+  matches same recording time + length. Copies get `dupOf`, are hidden and skipped by tag reading; Videos tab has
+  Duplicates and Trash views (`trashed`; Delete file = `DocumentsContract.deleteDocument`).
+- Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
+  copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
 ## Field app (claude.ai artifact Y8aZqr7b2TXtjPRnFEmXU2)
 - Its repairs: `{drop (field drop id), num, sub, stack, floor, item (bid item id), qty, where, notes, prev, st:{stageKey:{date}}}`;

@@ -93,9 +93,12 @@ final class Transcode {
             if (baseline) { ef.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline); ef.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31); }
             ef.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            ef.setInteger(MediaFormat.KEY_PRIORITY, 1); // not real time: as fast as it can go
+            ef.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE);
             try { enc.configure(ef, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); }
-            catch (Exception pe) { // the profile request wasn't accepted: let the encoder pick
+            catch (Exception pe) { // the profile or speed request wasn't accepted: let the encoder pick
                 ef.removeKey(MediaFormat.KEY_PROFILE); ef.removeKey(MediaFormat.KEY_LEVEL);
+                ef.removeKey(MediaFormat.KEY_PRIORITY); ef.removeKey(MediaFormat.KEY_OPERATING_RATE);
                 enc.release(); enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
                 enc.configure(ef, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
             }
@@ -265,15 +268,19 @@ final class Transcode {
         }
         tries.addAll(soft);
         for (Object[] t : tries) {
-            MediaCodec c = null;
-            try {
-                c = MediaCodec.createByCodecName((String) t[1]);
-                c.configure((MediaFormat) t[0], surface, null, 0);
-                c.start();
-                return c;
-            } catch (Exception e) {
-                errs.add(t[1] + (t[0] == plain ? " (plain)" : "") + ": " + describe(e));
-                if (c != null) try { c.release(); } catch (Exception ignored) {}
+            for (int fast = 1; fast >= 0; fast--) {
+                MediaCodec c = null;
+                try {
+                    MediaFormat f = new MediaFormat((MediaFormat) t[0]);
+                    if (fast == 1) { f.setInteger(MediaFormat.KEY_PRIORITY, 1); f.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE); }
+                    c = MediaCodec.createByCodecName((String) t[1]);
+                    c.configure(f, surface, null, 0);
+                    c.start();
+                    return c;
+                } catch (Exception e) {
+                    if (fast == 0) errs.add(t[1] + (t[0] == plain ? " (plain)" : "") + ": " + describe(e));
+                    if (c != null) try { c.release(); } catch (Exception ignored) {}
+                }
             }
         }
         return null;

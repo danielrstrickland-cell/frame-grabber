@@ -1,4 +1,5 @@
 // The markup bench: video with timed markups and a clip range, and the still-photo editor.
+import { logEvent } from './state.js';
 import { S, save, uid, fmtTime, fmtClock, nextCallout, safeName, shotsFor, esc, queueDrive } from './state.js';
 import { N, mediaUrl, fileUrl, onNative } from './native.js';
 import { drawAnns, drawAnn, hitAnn, drawStampAndMark, loadImage, renderPhoto, stampTemplate } from './render.js';
@@ -208,7 +209,8 @@ export function createEditor(ui) {
   };
   const kindOf = v => (v.vcodec || 'unknown') + (v.hdr ? '+hdr' : '');
   function playerOrder(v) {
-    const base = v.needsCopy || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy', 'copy720', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy', 'copy720', 'copyM3'];
+    // the quick 720p copy comes before the full 1080p one: it's done in a fraction of the time
+    const base = v.needsCopy || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy720', 'copy', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy720', 'copy', 'copyM3'];
     const won = (S.settings.playback || {})[kindOf(v)];
     return won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
   }
@@ -224,7 +226,7 @@ export function createEditor(ui) {
     }
     const key = list[i], P = PLAYERS[key];
     E.try = { v, list, i, errs, key };
-    const fail = why => { if (!E.try || E.try.key !== key || E.video !== v) return; errs.push(P.label + ': ' + why); tryPlayers(v, list, i + 1, errs); };
+    const fail = why => { if (!E.try || E.try.key !== key || E.video !== v) return; errs.push(P.label + ': ' + why); logEvent('player', v.name + ' · ' + P.label + ': ' + why); tryPlayers(v, list, i + 1, errs); };
     E.try.fail = fail;
     if (i > 0) showMsg(`Trying ${i + 1} of ${list.length}: ${P.label}…`);
     const arm = (ms) => { clearTimeout(attemptTimer); attemptTimer = setTimeout(() => fail('no picture after ' + Math.round(ms / 1000) + ' s'), ms); };
@@ -234,7 +236,8 @@ export function createEditor(ui) {
     if (!P.copy) { webPlay(mediaUrl(v.uri)); arm(9000); return; }
     const have = (v.proxies || {})[P.copy];
     if (have) { webPlay(fileUrl(have, Date.now())); arm(9000); return; }
-    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%`);
+    E.try.why = errs.length ? '\n' + errs.map(x => '✗ ' + x).join('\n') : '';
+    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%` + E.try.why);
     webOff();
     N.makeProxy(v.uri, v.id, P.copy).then(r => {
       v.proxies = v.proxies || {}; v.proxies[P.copy] = r.rel; save();
@@ -252,9 +255,10 @@ export function createEditor(ui) {
     S.settings.playback = S.settings.playback || {};
     if (S.settings.playback[kindOf(t.v)] !== t.key) { S.settings.playback[kindOf(t.v)] = t.key; }
     E.playerName = P.label;
+    logEvent('player', t.v.name + ' played with the ' + P.label + (t.errs.length ? ' after: ' + t.errs.join(' | ') : ''));
     save();
   }
-  onNative('proxy', p => { if (E.try && PLAYERS[E.try.key].copy && E.mode === 'video') showMsg(`Trying ${E.try.i + 1} of ${E.try.list.length}: making a ${PLAYERS[E.try.key].label}… ${p.pct}%`); });
+  onNative('proxy', p => { if (E.try && PLAYERS[E.try.key].copy && E.mode === 'video') showMsg(`Trying ${E.try.i + 1} of ${E.try.list.length}: making a ${PLAYERS[E.try.key].label}… ${p.pct}%` + (E.try.why || '')); });
 
   // web player
   function webPlay(url) { vid.style.visibility = ''; vid.src = url; vid.load(); }

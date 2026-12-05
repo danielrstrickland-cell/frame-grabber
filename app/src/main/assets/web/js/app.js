@@ -1,3 +1,4 @@
+import { findDuplicates, logEvent } from './state.js';
 import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
   FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
 import { newRepair, editRepair, repairRows } from './repairs.js';
@@ -76,7 +77,7 @@ function stats() {
   const units = knownUnits();
   const done = units.filter(u => unitStatus(u.unit) === 'done').length;
   $('top-stats').textContent = `${done} of ${units.length} known units done`;
-  const untagged = Object.values(S.videos).filter(v => !v.unit).length;
+  const untagged = Object.values(S.videos).filter(v => !v.unit && !v.trashed && !v.dupOf).length;
   $('badge-untagged').hidden = !untagged; $('badge-untagged').textContent = untagged;
 }
 
@@ -477,12 +478,22 @@ async function rescan(quiet) {
         const p = await N.probe(v.uri);
         v.duration = p.duration || 0; v.w = p.width; v.h = p.height; v.location = p.location || '';
         v.start = p.recorded ? p.recorded : (v.modified - v.duration);
+        v.recorded = p.recorded || 0;
         v.probed = true;
       } catch (e) { v.probed = true; }
       save();
     }
+    // fingerprint new files, then mark copies of the same video
+    const noFp = Object.values(S.videos).filter(v => !v.fp && !v.trashed);
+    for (let i = 0; i < noFp.length; i++) {
+      $('src-scan').textContent = `Checking for duplicates ${i + 1} of ${noFp.length}…`;
+      try { noFp[i].fp = await N.fingerprint(noFp[i].uri); } catch (e) { noFp[i].fp = 'x:' + noFp[i].id; }
+      if (i % 10 === 9) save();
+    }
+    const dups = findDuplicates();
+    if (dups && noFp.length) ui.toast(`${dups} duplicate video${dups > 1 ? 's' : ''} found. They're hidden; see Duplicates on the Videos tab.`);
     regroup(); save(); renderVideos();
-    const toRead = Object.values(S.videos).filter(v => !v.qr && v.tagSrc !== 'you');
+    const toRead = Object.values(S.videos).filter(v => !v.qr && v.tagSrc !== 'you' && !v.trashed && !v.dupOf);
     if (toRead.length) await readQr(toRead, true);
     if (!quiet || fresh.length) ui.toast(fresh.length ? `${fresh.length} new video${fresh.length > 1 ? 's' : ''}` : 'No new videos');
   } finally {
@@ -515,7 +526,7 @@ async function readQr(list, quiet) {
   if (!quiet || found) ui.toast(`Read ${found} unit tag${found === 1 ? '' : 's'}`);
 }
 $('qr-read').addEventListener('click', () => {
-  const list = Object.values(S.videos).filter(v => v.tagSrc !== 'you');
+  const list = Object.values(S.videos).filter(v => v.tagSrc !== 'you' && !v.trashed && !v.dupOf);
   list.forEach(v => { v.qr = false; });
   readQr(list);
 });
@@ -557,11 +568,36 @@ async function browse(src, path) {
   } catch (e) { $('fl').textContent = 'Could not open: ' + e.message; }
 }
 
+let vidMode = 'list';
 function renderVideos() {
   const chips = S.settings.sources.map((s, i) => `<button class="chip" data-rm="${i}" title="Remove">${esc(s.name)} ×</button>`).join('');
   $('src-chips').innerHTML = chips || '<span class="muted">No video folder yet. Tap Add folder and pick the camera or SD card folder.</span>';
-  $('vid-filter').innerHTML = filterUnit ? `Showing Unit ${esc(filterUnit)} · <a href="#" id="clear-filter">show all</a>` : `${Object.keys(S.videos).length} videos`;
-  const vids = Object.values(S.videos).filter(v => !filterUnit || v.unit === filterUnit).sort((a, b) => a.start - b.start);
+  const all = Object.values(S.videos), trash = all.filter(v => v.trashed), dups = all.filter(v => v.dupOf && !v.trashed);
+  const live = all.filter(v => !v.trashed && !v.dupOf);
+  if (vidMode === 'dups' && !dups.length) vidMode = 'list';
+  if (vidMode === 'trash' && !trash.length) vidMode = 'list';
+  const links = `${dups.length ? ` · <a href="#" data-vmode="dups">Duplicates (${dups.length})</a>` : ''}${trash.length ? ` · <a href="#" data-vmode="trash">Trash (${trash.length})</a>` : ''}`;
+  $('vid-filter').innerHTML = vidMode === 'dups' ? `Duplicates: ${dups.length} · <a href="#" data-vmode="list">back to videos</a>`
+    : vidMode === 'trash' ? `Trash: ${trash.length} · <a href="#" data-vmode="list">back to videos</a>`
+    : filterUnit ? `Showing Unit ${esc(filterUnit)} · <a href="#" id="clear-filter">show all</a>${links}` : `${live.length} videos${links}`;
+  const SRC = { qr: 'QR card', ocr: 'written number', voice: 'spoken', group: 'same group', you: 'set by you' };
+  const meta = v => { const n = (v.anns || []).length, c = (v.clips || []).length, p = Object.values(S.shots).filter(s => s.videoId === v.id).length;
+    return `${esc(fmtDate(v.start))} · ${fmtClock((v.duration || 0) / 1000)} · ${esc(v.folder || '')}${n || p || c ? ` · ${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}, ${c} clip${c === 1 ? '' : 's'}` : ''}`; };
+  if (vidMode === 'dups') {
+    $('vid-list').innerHTML = `<div class="bar"><span class="grow muted small">Copies of the same video: same file under another name, or the same recording saved again. The one with your work on it is kept as the original.</span><button class="danger" data-alldups>Move all ${dups.length} to trash</button></div>` +
+      dups.map(v => { const o = S.videos[v.dupOf]; return `<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span>
+        <span class="row"><button class="chip" data-notdup="${esc(v.id)}">Not a duplicate</button><button class="chip danger" data-totrash="${esc(v.id)}">Move to trash</button></span>
+        <span class="m">Copy of ${esc(o ? o.name : '?')}${o && o.folder !== v.folder ? ' in ' + esc(o.folder || '') : ''} · ${meta(v)}</span></div>`; }).join('');
+    return;
+  }
+  if (vidMode === 'trash') {
+    $('vid-list').innerHTML = `<div class="bar"><span class="grow muted small">Videos here are hidden from the app. Their photos and markups stay. Deleting removes the file from the tablet or SD card for good.</span><button class="danger" data-empty>Delete all ${trash.length} files</button></div>` +
+      trash.map(v => `<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span>
+        <span class="row"><button class="chip" data-restore="${esc(v.id)}">Restore</button><button class="chip danger" data-delfile="${esc(v.id)}">Delete file</button></span>
+        <span class="m">${v.dupOf ? 'Duplicate · ' : ''}${meta(v)}</span></div>`).join('');
+    return;
+  }
+  const vids = live.filter(v => !filterUnit || v.unit === filterUnit).sort((a, b) => a.start - b.start);
   const groups = {};
   vids.forEach(v => (groups[v.unit || ''] = groups[v.unit || ''] || []).push(v));
   const order = Object.keys(groups).sort((a, b) => a === '' ? -1 : b === '' ? 1 : (+a) - (+b));
@@ -570,21 +606,42 @@ function renderVideos() {
     return `<div class="vgroup">${u ? 'Unit ' + esc(u) : 'No unit yet'}<span class="muted">${groups[u].length} video${groups[u].length > 1 ? 's' : ''}</span></div>` +
       groups[u].map(v => {
         const sep = lastG !== null && v.group !== lastG ? '<div class="gsep"></div>' : ''; lastG = v.group;
-        const SRC = { qr: 'QR card', ocr: 'written number', voice: 'spoken', group: 'same group', you: 'set by you' };
         const tag = v.unit ? `${esc(v.unit)}<small>${SRC[v.tagSrc] || 'set by you'}</small>` : 'Set unit';
-        const n = (v.anns || []).length, c = (v.clips || []).length, p = Object.values(S.shots).filter(s => s.videoId === v.id).length;
         return `${sep}<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span><button class="chip${v.unit ? '' : ' none'}" data-unit="${esc(v.id)}">${tag}</button>
-          <span class="m">${esc(fmtDate(v.start))} · ${fmtClock((v.duration || 0) / 1000)} · ${esc(v.folder || '')}${n || p || c ? ` · ${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}, ${c} clip${c === 1 ? '' : 's'}` : ''}</span></div>`;
+          <span class="m">${meta(v)}</span></div>`;
       }).join('');
   }).join('') : `<p class="hint">${S.settings.sources.length ? 'No videos found yet. Tap Rescan.' : ''}</p>`;
 }
-$('vid-filter').addEventListener('click', e => { if (e.target.id === 'clear-filter') { e.preventDefault(); filterUnit = null; renderVideos(); } });
+$('vid-filter').addEventListener('click', e => {
+  if (e.target.id === 'clear-filter') { e.preventDefault(); filterUnit = null; renderVideos(); }
+  const m = e.target.closest('[data-vmode]'); if (m) { e.preventDefault(); vidMode = m.dataset.vmode; renderVideos(); }
+});
 $('src-chips').addEventListener('click', e => {
   const b = e.target.closest('[data-rm]'); if (!b) return;
   const s = S.settings.sources[+b.dataset.rm];
   confirmBox('Stop watching ' + s.name + '?', 'Videos already in the app stay, with their markups and photos.', 'Stop watching', () => { S.settings.sources.splice(+b.dataset.rm, 1); save(); renderVideos(); });
 });
+async function deleteFiles(vs) {
+  let ok = 0, bad = 0;
+  for (const v of vs) {
+    try { await N.deleteDoc(v.uri); ok++; delete S.videos[v.id]; } catch (e) { bad++; v.delErr = e.message; }
+  }
+  save(); renderVideos(); stats();
+  ui.toast(`${ok} file${ok === 1 ? '' : 's'} deleted${bad ? `, ${bad} couldn't be (the folder may be read-only: re-add it with Add folder)` : ''}`);
+}
 $('vid-list').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (b && (b.dataset.totrash || b.dataset.notdup || b.dataset.restore || b.dataset.delfile || 'alldups' in b.dataset || 'empty' in b.dataset)) {
+    if (b.dataset.totrash) { const v = S.videos[b.dataset.totrash]; v.trashed = Date.now(); }
+    if (b.dataset.notdup) { const v = S.videos[b.dataset.notdup]; delete v.dupOf; v.notDup = true; }
+    if (b.dataset.restore) { const v = S.videos[b.dataset.restore]; delete v.trashed; findDuplicates(); }
+    if ('alldups' in b.dataset) Object.values(S.videos).forEach(v => { if (v.dupOf && !v.trashed) v.trashed = Date.now(); });
+    if (b.dataset.delfile) { const v = S.videos[b.dataset.delfile]; confirmBox('Delete ' + v.name + '?', 'The video file is removed from the tablet or SD card for good. Photos and clips made from it stay.', 'Delete file', () => deleteFiles([v])); return; }
+    if ('empty' in b.dataset) { const vs = Object.values(S.videos).filter(v => v.trashed); confirmBox(`Delete ${vs.length} video files?`, 'They are removed from the tablet or SD card for good. Photos and clips made from them stay.', 'Delete all', () => deleteFiles(vs)); return; }
+    regroup(); save(); renderVideos(); stats(); if (building) building.refresh();
+    return;
+  }
+
   const c = e.target.closest('[data-unit]');
   if (c) { const v = S.videos[c.dataset.unit]; pickUnit(v.unit, u => { v.unit = u; v.tagSrc = u ? 'you' : ''; regroup(); save(); ui.changed(); }); return; }
   const r = e.target.closest('[data-v]');
@@ -815,7 +872,7 @@ async function syncNow(loud) {
     const r = await pull();
     if (r) { if (loud || r.added) ui.toast(`Field app: ${r.added} new, ${r.updated} updated repairs`); ui.changed(); }
     else if (loud) ui.toast('No field app sync file found yet. Turn on "Sync to Drive" in the field app, or pick its backup folder.');
-  } catch (x) { if (loud) ui.toast('Sync: ' + x.message); }
+  } catch (x) { logEvent('sync', x.message); if (loud) ui.toast('Sync: ' + x.message); }
   finally { syncing = false; if (view === 'settings') renderSettings(); }
 }
 

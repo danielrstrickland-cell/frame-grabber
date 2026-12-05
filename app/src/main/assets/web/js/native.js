@@ -82,6 +82,8 @@ export const N = {
   nvSeek: ms => hasNative && window.Native.nvSeek(ms), nvRate: r => hasNative && window.Native.nvRate(r),
   nvRect: (x, y, w, h, show) => hasNative && window.Native.nvRect(x, y, w, h, !!show), nvClose: () => hasNative && window.Native.nvClose(),
   setBackdrop: c => hasNative && window.Native.setBackdrop(c),
+  fingerprint: uri => call('fingerprint', uri),
+  deleteDoc: uri => call('deleteDoc', uri),
   pickImage: (rel, camera) => call('pickImage', rel, !!camera),
   writeText: (rel, text) => call('writeText', rel, text),
   asBuiltPdf: data => call('asBuiltPdf', JSON.stringify(data)),
@@ -139,6 +141,8 @@ const mock = {
   scanTag(id, uri) { done(id, uri.endsWith('#0') ? { unit: '406', src: 'qr' } : uri.endsWith('#3') ? { unit: '409', src: 'ocr' } : {}, 300); },
   downloadSpeech(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('speech', { pct: p }), 200 * (i + 1))); setTimeout(() => { mockSpeech = true; window.__nativeCb(id, true, true); }, 900); },
   transcribe(id, uri, s, e) { done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
+  fingerprint(id, uri) { done(id, 'fp' + String(uri).replace(/#\d+$/, '').length + (uri.endsWith('#4') ? '0' : uri.slice(-1)) + ':5000', 30); },
+  deleteDoc(id) { done(id, true); },
   pickImage(id, rel) {
     const c = document.createElement('canvas'); c.width = 1200; c.height = 900;
     const g = c.getContext('2d'); g.fillStyle = '#b9b2a2'; g.fillRect(0, 0, 1200, 900);

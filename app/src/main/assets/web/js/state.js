@@ -135,12 +135,12 @@ export const unitMeta = u => (S.units[u] = S.units[u] || {});
 export function unitStatus(u) {
   const m = S.units[u];
   if (m && m.done) return 'done';
-  const hasWork = Object.values(S.videos).some(v => v.unit === u) || Object.values(S.shots).some(s => s.unit === u);
+  const hasWork = Object.values(S.videos).some(v => v.unit === u && !v.trashed) || Object.values(S.shots).some(s => s.unit === u);
   return hasWork ? 'progress' : 'none';
 }
 
 export const shotsFor = u => Object.values(S.shots).filter(s => s.unit === u).sort((a, b) => (a.seq || 0) - (b.seq || 0) || a.created - b.created);
-export const videosFor = u => Object.values(S.videos).filter(v => v.unit === u).sort((a, b) => a.start - b.start);
+export const videosFor = u => Object.values(S.videos).filter(v => v.unit === u && !v.trashed).sort((a, b) => a.start - b.start);
 
 /** Numbered callouts for a unit, across its photos and video markups, in order. */
 export function calloutsFor(u) {
@@ -171,7 +171,7 @@ export const safeName = t => String(t || '').replace(/[^A-Za-z0-9]+/g, '-').repl
 
 /** Videos shot within groupGapMin of each other share a group; untagged ones borrow the group's unit. */
 export function regroup() {
-  const vids = Object.values(S.videos).sort((a, b) => a.start - b.start);
+  const vids = Object.values(S.videos).filter(v => !v.trashed && !v.dupOf).sort((a, b) => a.start - b.start);
   const gap = (S.settings.groupGapMin || 10) * 60e3;
   let g = 0, prevEnd = null;
   vids.forEach(v => {
@@ -282,3 +282,52 @@ export function nextRepairNum(drop) {
   repairsOnDrop(drop).forEach(r => { n = Math.max(n, parseInt(r.num, 10) || 0); });
   return String(n + 1);
 }
+
+// ---------- duplicates ----------
+const workOn = v => (v.anns || []).length + (v.clips || []).length + Object.values(S.shots).filter(s => s.videoId === v.id).length;
+/**
+ * Marks copies of the same video: same fingerprint (same file under another name), or the same
+ * recording time and length (the same clip saved again, e.g. from Photos). The copy with the most
+ * work on it, then the oldest, is kept as the original. Videos marked "not a duplicate" are left alone.
+ */
+export function findDuplicates() {
+  const vids = Object.values(S.videos).filter(v => !v.trashed);
+  vids.forEach(v => { if (v.dupOf && !v.dupMine) delete v.dupOf; });
+  const groups = [];
+  const seen = new Map();
+  vids.forEach(v => {
+    if (v.notDup) return;
+    const keys = [];
+    if (v.fp) keys.push('fp:' + v.fp);
+    if (v.recorded && v.duration > 1000) keys.push('rec:' + v.recorded + ':' + Math.round(v.duration / 500));
+    let g = null;
+    keys.forEach(k => { if (!g && seen.has(k)) g = seen.get(k); });
+    if (!g) { g = []; groups.push(g); }
+    g.push(v); keys.forEach(k => seen.set(k, g));
+  });
+  let n = 0;
+  groups.filter(g => g.length > 1).forEach(g => {
+    g.sort((a, b) => workOn(b) - workOn(a) || (a.modified || 0) - (b.modified || 0) || a.name.length - b.name.length);
+    g.slice(1).forEach(v => { v.dupOf = g[0].id; n++; });
+  });
+  return n;
+}
+
+// ---------- troubleshooting log ----------
+// Kept in the app and copied to "App sync/Frame Grabber log.txt" in Drive, so Claude can read it when asked.
+let logTimer = null;
+export function logEvent(kind, text) {
+  S.log = S.log || [];
+  S.log.push({ at: new Date().toISOString(), kind, text: String(text).slice(0, 600) });
+  if (S.log.length > 400) S.log.splice(0, S.log.length - 400);
+  save();
+  clearTimeout(logTimer);
+  logTimer = setTimeout(() => {
+    if (!S.settings.drive.root) return;
+    const head = `Frame Grabber log · ${new Date().toISOString()} · ${navigator.userAgent}\n`;
+    N.writeText('sync/Frame Grabber log.txt', head + S.log.map(l => `${l.at} [${l.kind}] ${l.text}`).join('\n'))
+      .then(rel => queueDrive(rel, 'Frame Grabber log.txt', 'text/plain', ['App sync'])).catch(() => {});
+  }, 15000);
+}
+window.addEventListener('error', e => { try { logEvent('error', (e.message || 'error') + ' @' + (e.filename || '').split('/').pop() + ':' + (e.lineno || '')); } catch (x) {} });
+window.addEventListener('unhandledrejection', e => { try { logEvent('error', 'unhandled: ' + (e.reason && e.reason.message || e.reason)); } catch (x) {} });
