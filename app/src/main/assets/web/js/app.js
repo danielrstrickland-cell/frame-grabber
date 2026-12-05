@@ -94,6 +94,7 @@ async function ensureBuilding() {
         if (selUnit === u && on('closeup')) { openCloseup(u, d && d.drop); return; }
         selUnit = u; selDrop = d && d.drop; building.select(u); building.flyToUnit(u); renderUnitCard();
       },
+      onRepair: id => editRepair(ui, id),
       onDrop: drop => editDrop(drop),
       onStage: drop => stageSheet(drop),
     });

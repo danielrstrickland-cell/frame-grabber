@@ -3,7 +3,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { Sky } from '../vendor/Sky.js';
-import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today } from './state.js';
+import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today, repairColor, balconyFor, dropsForUnit, codeOf } from './state.js';
 import { P, OUTLINE, DROPS, FLOOR_H, inside, dropWall } from './plan.js';
 export { DROPS };
 
@@ -56,7 +56,7 @@ function wrapNoise(cells, seed) {
     return (at(x0, y0) * (1 - sx) + at(x0 + 1, y0) * sx) * (1 - sy) + (at(x0, y0 + 1) * (1 - sx) + at(x0 + 1, y0 + 1) * sx) * sy; };
 }
 
-export function createBuilding(host, { onPick, onDrop, onStage }) {
+export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const canvasEl = document.createElement('canvas');
   host.appendChild(canvasEl);
   const renderer = new THREE.WebGLRenderer({ canvas: canvasEl, antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -468,6 +468,71 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const labels = new THREE.Group(); scene.add(labels);
   const rigs = new THREE.Group(); scene.add(rigs);
   const pins = new THREE.Group(); scene.add(pins);
+  // ---------- repairs on the facade: each one where it is, at its size, in its stage colour ----------
+  const repMarks = new THREE.Group(); scene.add(repMarks);
+  const repMats = {}, repTex = {}, repSp = {}, edgeGeo = {};
+  let repBadges = [];
+  // the numbers stay readable from across the site: they grow with distance, up to a point
+  function sizeBadges() {
+    for (const sp of repBadges) { const k = Math.max(1.7, Math.min(6.5, camera.position.distanceTo(sp.position) * .018)); sp.scale.set(k, k, 1); }
+  }
+  const repMat = (hex, exact) => repMats[hex + exact] = repMats[hex + exact] || new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: exact ? .86 : .5, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  const lineSolid = new THREE.LineBasicMaterial({ color: 0x141312, toneMapped: false }), lineDash = new THREE.LineDashedMaterial({ color: 0x141312, dashSize: .28, gapSize: .2, toneMapped: false });
+  function badgeTex(text, hex, exact) {
+    const k = text + hex + exact; if (repTex[k]) return repTex[k];
+    const t = canvasTex(96, 96, (g, w, h) => {
+      g.clearRect(0, 0, w, h);
+      g.fillStyle = hex; g.beginPath(); g.arc(48, 48, 40, 0, 7); g.fill();
+      g.lineWidth = 7; g.strokeStyle = '#fff'; if (!exact) g.setLineDash([11, 9]); g.beginPath(); g.arc(48, 48, 40, 0, 7); g.stroke();
+      g.fillStyle = '#fff'; g.font = `700 ${text.length > 3 ? 30 : text.length > 2 ? 36 : 46}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 48, 51);
+    });
+    return repTex[k] = t;
+  }
+  // which surface a repair with no pin most likely sits on, from what was typed about it
+  function guessSurface(r, balcony) {
+    const c = codeOf(r.item), t = [r.where, r.type, r.notes, c && c.name].filter(Boolean).join(' ').toLowerCase();
+    if (/soffit|ceiling|overhead|underside/.test(t)) return 'soffit';
+    if (/edge|fascia|drip/.test(t)) return 'edge';
+    if (/rail|picket|post/.test(t)) return 'railing';
+    if (/floor|deck|tile|topping|membrane/.test(t)) return 'floor';
+    if (/knee|side wall|sidewall|fin\b/.test(t)) return 'sideL';
+    if (/window|sill/.test(t)) return 'window';
+    if (/slider|door|track/.test(t)) return 'slider';
+    return balcony ? 'edge' : 'wall';
+  }
+  /** One repair on its unit's piece of the facade. g: the tile's place and size; i of n spreads the ones with no pin. */
+  function repairMark(r, i, n, g) {
+    const exact = !!(r.pos && r.pos.p);
+    let s = exact ? r.pos.s : guessSurface(r, g.balcony);
+    if (!g.balcony && s !== 'edge' && s !== 'window') s = 'wall';
+    const p = exact ? r.pos.p : [g.Wsrc * (i + 1) / (n + 1), s === 'soffit' ? 9 : 4.6, g.Dsrc / 2];
+    const fx = Math.max(.05, Math.min(.95, (+p[0] || 0) / g.Wsrc)), fz = g.Dsrc ? Math.max(0, Math.min(1, (+p[2] || 0) / g.Dsrc)) : 0;
+    const yy = Math.max(.4, Math.min(FLOOR_H - .5, (g.balcony ? .7 : 0) + (+p[1] || 0)));
+    let along = g.sgn * (fx - .5) * g.w, out = fz * 5.5, y = yy, rx = 0, yaw = 0, bx = 0, by = 0, bo = .9; // b*: where its number floats, off the surface
+    if (g.balcony) {
+      if (s === 'floor') { y = .78; rx = -Math.PI / 2; by = .9; bo = 0; }
+      else if (s === 'soffit') { y = FLOOR_H - .07; rx = Math.PI / 2; by = -.9; bo = 0; }
+      else if (s === 'edge') { out = 5.58; y = .35; }
+      else if (s === 'railing') { out = 5.7; y = Math.min(yy, 4); }
+      else if (s === 'sideL' || s === 'sideR') { const side = s === 'sideL' ? -1 : 1; along = g.sgn * side * (g.w / 2 - .68); yaw = Math.PI / 2; y = Math.min(yy, 3.9); bx = -g.sgn * side * .9; bo = 0; }
+      else out = .5;
+    } else { out = s === 'edge' ? .14 : .7; if (s === 'edge') y = .25; }
+    const L = +((r.dims || {}).L) || 0, Wd = +((r.dims || {}).W) || 0, line = (r.shape && r.shape.kind || (L && !Wd ? 'line' : 'area')) === 'line';
+    let pw = Math.max(.7, Math.min(g.w - .6, r.shape && r.shape.w ? +r.shape.w : L || 1.3)), ph = line ? .32 : Math.max(.7, Math.min(FLOOR_H - 1.5, r.shape && r.shape.h ? +r.shape.h : Wd || 1.3));
+    if (s === 'edge') ph = Math.min(ph, .62);
+    if (yaw || rx) pw = Math.min(pw, 5), ph = Math.min(ph, yaw ? 3.4 : 5);
+    const hex = repairColor(r), geo = plane(pw, ph), ud = { ...g.ud, repair: r.id };
+    const place = (o, a, ot, yv) => { o.position.set(g.cx + g.ux * a + g.nx * ot, g.base + yv, g.cz + g.uz * a + g.nz * ot); return o; };
+    const m = place(new THREE.Mesh(geo, repMat(hex, exact)), along, out, y);
+    m.rotation.order = 'YXZ'; m.rotation.y = g.rot + yaw; m.rotation.x = rx; m.userData = ud; m.renderOrder = 3; repMarks.add(m);
+    const ek = pw.toFixed(2) + 'x' + ph.toFixed(2), eg = edgeGeo[ek] = edgeGeo[ek] || new THREE.EdgesGeometry(geo);
+    const ln = new THREE.LineSegments(eg, exact ? lineSolid : lineDash); if (!exact) ln.computeLineDistances();
+    ln.position.copy(m.position); ln.rotation.copy(m.rotation); ln.renderOrder = 4; ln.userData = ud; repMarks.add(ln);
+    const bk = String(r.num || '?') + (r.sub || '') + hex + exact;
+    const bm = repSp[bk] = repSp[bk] || new THREE.SpriteMaterial({ map: badgeTex(String(r.num || '?') + (r.sub || ''), hex, exact), toneMapped: false, depthWrite: false });
+    const sp = place(new THREE.Sprite(bm), along + bx, out + bo, y + by);
+    sp.scale.set(1.7, 1.7, 1); sp.userData = ud; sp.renderOrder = 5; repMarks.add(sp); repBadges.push(sp);
+  }
   const windGroup = new THREE.Group(); scene.add(windGroup);
   const tileMats = {};
   let style = 'realistic', viewMode = 'status', selected = null, setupMode = false, stageMode = false, cutFloor = FLOORS, replayAt = null;
@@ -517,7 +582,8 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const plane = (w, h) => { const k = 'p' + w.toFixed(2) + 'x' + h.toFixed(2); return geoCache[k] = geoCache[k] || new THREE.PlaneGeometry(w, h); };
   const unitSpots = {};
   function rebuild() {
-    tiles.clear(); labels.clear(); pins.clear();
+    tiles.clear(); labels.clear(); pins.clear(); repMarks.clear(); repBadges = [];
+    const drawnRep = new Set(), showRep = on('repairs') && (viewMode === 'status' || viewMode === 'repairs') && !setupMode && !stageMode;
     const trims = [], blades = [];
     Object.keys(unitSpots).forEach(k => delete unitSpots[k]);
     const stackSpots = {};
@@ -545,7 +611,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
           };
           const sel = selected === unit;
           // showcase with nothing to report: the building as it looks, no status colours
-          const natural = style === 'showcase' && viewMode === 'status' && !sel && !setupMode && !stageMode;
+          const natural = style === 'showcase' && (viewMode === 'status' || viewMode === 'repairs') && !sel && !setupMode && !stageMode;
           const showG = style === 'showcase';
           // one instanced box: where it sits on this wall, its size, and a turn about the vertical
           const inst = (list, along, out, y, sx, sy, sz, yaw) => {
@@ -591,6 +657,15 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
                 inst(trims, along, .27, FLOOR_H / 2 + .3, cw + 1.2, wh + 1.2, .54);
                 if (hasShut) [-1, 1].forEach(sd => { for (let b = 0; b < 4; b++) inst(blades, along + sd * (cw / 2 + .8 + b * .15), .6, FLOOR_H / 2 + .3, .5, wh + .7, .06, b % 2 ? 1.15 : -1.15); });
               }
+            }
+          }
+          if (showRep && unit) {
+            const mine = repairsFor(unit).filter(r => !drawnRep.has(r.id) && (String(r.drop || '') === String(drop) || !dropsForUnit(unit).map(String).includes(String(r.drop || ''))));
+            if (mine.length) {
+              const bt = balcony ? balconyFor(unit, drop) : null;
+              const g = { cx, cz, ux, uz, nx, nz, base, rot, w, balcony, ud, sgn: ux * nz - uz * nx >= 0 ? 1 : -1, Wsrc: bt ? +bt.width || 14 : Math.max(8, w + 1.2), Dsrc: balcony ? (bt && +bt.depth) || 6 : 0 };
+              const loose = mine.filter(r => !(r.pos && r.pos.p));
+              mine.forEach(r => { drawnRep.add(r.id); repairMark(r, loose.indexOf(r), loose.length, g); });
             }
           }
           // photo pins: one marker per photo, spread across the unit
@@ -794,10 +869,11 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     const r = renderer.domElement.getBoundingClientRect();
     ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ptr, camera);
-    const hit = ray.intersectObjects([...pins.children, ...tiles.children, ...labels.children, ...rigs.children], true)[0];
+    const hit = ray.intersectObjects([...repMarks.children, ...pins.children, ...tiles.children, ...labels.children, ...rigs.children], true)[0];
     if (!hit) return;
     const d = hit.object.userData;
     if (stageMode && d.drop) { onStage && onStage(d.drop); return; }
+    if (d.repair) { onRepair && onRepair(d.repair, d); return; }
     if (d.shot) { onPick && onPick(d.unit, d); return; }
     if (setupMode || (!d.unit && d.drop)) { onDrop && onDrop(d.drop, d); return; }
     if (d.unit) onPick && onPick(d.unit, d);
@@ -856,6 +932,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
       if (controls.autoRotate) poke();
     }
     controls.update();
+    if (repBadges.length) sizeBadges();
     renderer.render(scene, camera);
     frames++;
     if (autoQ && !idle) {
