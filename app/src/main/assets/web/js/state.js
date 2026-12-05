@@ -202,7 +202,7 @@ export const FEATURES = [
   ['measure', 'Measure on photo', 'Repairs and as-builts'], ['asbuilt', 'As-built PDF', 'Repairs and as-builts'],
   ['quantities', 'Quantities sheet', 'Repairs and as-builts'], ['elevations', 'Elevation drawings', 'Repairs and as-builts'],
   ['modelpdf', '3D view on unit reports', 'Reports and PDFs'], ['plan', "Today's plan", 'Job and report'],
-  ['access', 'Unit access notes', 'Job and report'], ['sync', 'Field app sync', 'Drive and field app sync'],
+  ['access', 'Unit access notes', 'Job and report'], ['sync', 'Field app sync', 'Drive and field app sync'], ['claude', 'Claude helper (photo notes, unit summaries, unit tags)', 'Drive and field app sync'],
 ];
 export const on = k => !(S.settings.features && S.settings.features[k] === false);
 

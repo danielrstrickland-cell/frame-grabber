@@ -151,6 +151,22 @@ public final class Drive {
         return null;
     }
 
+    /** Files in {parent} whose name starts with {prefix}, oldest first: [{id, name, modifiedTime}]. */
+    static JSONArray list(String token, String parent, String prefix) throws Exception {
+        String query = "'" + q(parent) + "' in parents and name contains '" + q(prefix) + "' and trashed=false and mimeType!='" + FOLDER + "'";
+        String url = "https://www.googleapis.com/drive/v3/files?pageSize=100&orderBy=modifiedTime&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name,modifiedTime)&q="
+                + URLEncoder.encode(query, "UTF-8");
+        JSONArray f = send("GET", url, token, null).optJSONArray("files");
+        JSONArray out = new JSONArray();
+        for (int i = 0; f != null && i < f.length(); i++) if (f.getJSONObject(i).optString("name").startsWith(prefix)) out.put(f.getJSONObject(i));
+        return out;
+    }
+
+    static void trash(String token, String id) throws Exception {
+        JSONObject body = new JSONObject().put("trashed", true);
+        send("PATCH", "https://www.googleapis.com/drive/v3/files/" + id + "?supportsAllDrives=true", token, body);
+    }
+
     /** A file's content as text. */
     static String download(String token, String id) throws Exception {
         HttpURLConnection c = open("GET", "https://www.googleapis.com/drive/v3/files/" + id + "?alt=media&supportsAllDrives=true", token);

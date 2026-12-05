@@ -39,6 +39,8 @@ Read this first and open only the files the task touches.
   and a foreground upload service.
 - `Saf` — Storage Access Framework helpers (folder trees, find-or-create, write).
 - `FileShare` — read-only provider used to open PDFs in other apps.
+- `ScaleCard` — smart scale card sheet (3.5x2 in, QR "FGSCALE:A/B:2.5" 0.8 in, centers 2.5 in apart) and `find()` (ZXing
+  multi-QR; points [bottomLeft, topLeft, topRight] in photo pixels).
 
 ## Web UI (app/src/main/assets/web)
 - `index.html`, `style.css` — tabs: Building, Videos, Markup, Settings.
@@ -60,6 +62,10 @@ Read this first and open only the files the task touches.
 - `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
   walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
 - `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.
+  Measure calls `findScale`; `scaleFrom()` solves a homography (both codes) or affine (one) from photo px to card inches.
+- `js/claude.js` — Claude through the field app: `ask(kind, ref, data, images)` uploads "FG request <id>.json" (+ "img<n>.txt"
+  base64 photos) to Drive `App sync/Claude requests`; `collect(apply)` takes "FG answer <id>.json" (driveTake) and trashes
+  the request. Kinds: note (photo note + code), summary (unit PDF paragraph, `S.units[u].aiSummary`), tag (unit number).
 - `js/outputs.js` — as-built PDF, quantities CSV, elevation data (mirrored to read as seen from outside).
 - `js/sync.js` — field app sync: reads newest "La Palma sync*.json" from Drive `App sync` (or its backup file in a
   tablet folder); writes "Frame Grabber repairs.json" back (text/plain) when switched on.
@@ -75,6 +81,9 @@ Read this first and open only the files the task touches.
   stages `mark/prep/insp/rep/fin` (Marked, Prepped, Eng. OK, Repaired, Final OK), configurable.
 - Its Job Info has "Tablet app sync": writes the sync file through the Google Drive connector, trashes the previous
   one, and folds in `tab_*` repairs from the tablet. Tablet keeps pins, sizes, photos; field app keeps what it typed.
+- Reads Drive files with `download_file_content` (byte exact). `read_file_content` lags on new files and escapes markdown
+  (`\[`), so it's only the fallback (unescaped).
+- "Claude helper for the tablet" (same card): every 90 s while open with sync on, answers FG requests with `sample.json`.
 
 ## Data
 - Unit number = floor digit + 2-digit stack (406 = floor 4, stack 6). Stacks run 1–17 with no 13.

@@ -354,6 +354,58 @@ public class Bridge {
         return null;
     }
 
+    // ---------- scale card and Claude (through the field app) ----------
+    @JavascriptInterface public void scaleCards(String cb, boolean print) {
+        bg(io, cb, () -> {
+            File f = ScaleCard.sheet(files());
+            if (print) act.runOnUiThread(() -> act.printPdf(f, "DR scale cards"));
+            return "pdf/" + f.getName();
+        });
+    }
+
+    @JavascriptInterface public void findScale(String cb, String rel) {
+        bg(scan, cb, () -> {
+            File f = new File(files(), rel);
+            if (!f.getCanonicalPath().startsWith(files().getCanonicalPath()) || !f.isFile()) throw new Exception("no photo");
+            return ScaleCard.find(f);
+        });
+    }
+
+    /** Reads (and then trashes) every "{prefix}*" file in a folder path under the Drive root: [{name, text}]. */
+    @JavascriptInterface public void driveTake(String cb, String email, String root, String foldersJson, String prefix) {
+        bg(io, cb, () -> {
+            String token = Drive.token(act, email);
+            JSONArray names = new JSONArray(foldersJson);
+            String dir = root;
+            for (int i = 0; i < names.length() && dir != null; i++) dir = Drive.find(token, dir, names.getString(i), true);
+            JSONArray out = new JSONArray();
+            if (dir == null) return out;
+            JSONArray files = Drive.list(token, dir, prefix);
+            for (int i = 0; i < files.length(); i++) {
+                JSONObject f = files.getJSONObject(i);
+                try {
+                    out.put(new JSONObject().put("name", f.optString("name")).put("text", Drive.download(token, f.getString("id"))));
+                    Drive.trash(token, f.getString("id"));
+                } catch (Exception ignored) {}
+            }
+            return out;
+        });
+    }
+
+    /** Trashes "{prefix}*" files (e.g. a request once its answer is in). */
+    @JavascriptInterface public void driveTrash(String cb, String email, String root, String foldersJson, String prefix) {
+        bg(io, cb, () -> {
+            String token = Drive.token(act, email);
+            JSONArray names = new JSONArray(foldersJson);
+            String dir = root;
+            for (int i = 0; i < names.length() && dir != null; i++) dir = Drive.find(token, dir, names.getString(i), true);
+            if (dir == null) return 0;
+            JSONArray files = Drive.list(token, dir, prefix);
+            for (int i = 0; i < files.length(); i++) { try { Drive.trash(token, files.getJSONObject(i).getString("id")); } catch (Exception ignored) {} }
+            return files.length();
+        });
+    }
+
     // ---------- duplicates and the trash ----------
     /** A fingerprint of a video: size plus a hash of its first and last megabyte. Same file, same print. */
     @JavascriptInterface public void fingerprint(String cb, String uri) {

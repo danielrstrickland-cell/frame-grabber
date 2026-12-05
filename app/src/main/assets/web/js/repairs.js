@@ -94,10 +94,72 @@ export function editRepair(ui, id, { fresh } = {}) {
 }
 
 /** Set a known length on a photo, then drag to measure lengths or a box. Fills the repair's length and width. */
+
+// ---- smart scale card: photo pixels → card inches ----
+// Card layout (inches, ScaleCard.java): code side 0.8 (21 modules), code A at (0.15, 0.2), B at (2.65, 0.2).
+// ZXing gives finder centers as [bottomLeft, topLeft, topRight], which sit 3.5 / 17.5 modules in.
+export function cardPoints(text) {
+  const B = /^FGSCALE:B/.test(text), x0 = 0.15 + (B ? 2.5 : 0), y0 = 0.2, m = 0.8 / 21;
+  return [[x0 + 3.5 * m, y0 + 17.5 * m], [x0 + 3.5 * m, y0 + 3.5 * m], [x0 + 17.5 * m, y0 + 3.5 * m]];
+}
+function solve(A, b) { // Gaussian elimination with partial pivoting
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let piv = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[piv][c])) piv = r;
+    if (Math.abs(M[piv][c]) < 1e-12) return null;
+    [M[c], M[piv]] = [M[piv], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c] / M[c][c]; for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+/** Builds a map from photo pixels to inches on the card's plane. Returns {map(p), codes, rms} or null. */
+export function scaleFrom(found, imgW) {
+  const codes = (found && found.codes || []).filter(c => /^FGSCALE:[AB]/.test(c.text) && c.pts && c.pts.length >= 3);
+  if (!codes.length) return null;
+  const k = found.w ? imgW / found.w : 1;
+  const pick = ['A', 'B'].map(L => codes.find(c => c.text.startsWith('FGSCALE:' + L))).filter(Boolean);
+  const pairs = [];
+  pick.forEach(c => cardPoints(c.text).forEach((q, i) => pairs.push([[c.pts[i][0] * k, c.pts[i][1] * k], q])));
+  // normalise pixels for a well-conditioned solve
+  const cx = pairs.reduce((a, p) => a + p[0][0], 0) / pairs.length, cy = pairs.reduce((a, p) => a + p[0][1], 0) / pairs.length;
+  const sc = Math.max(1, ...pairs.map(p => Math.hypot(p[0][0] - cx, p[0][1] - cy)));
+  const nrm = p => [(p[0] - cx) / sc, (p[1] - cy) / sc];
+  let f;
+  if (pairs.length >= 6) { // homography, h33 = 1, least squares
+    const A = [], b = [];
+    pairs.forEach(([p, q]) => { const [x, y] = nrm(p), [X, Y] = q;
+      A.push([x, y, 1, 0, 0, 0, -x * X, -y * X]); b.push(X);
+      A.push([0, 0, 0, x, y, 1, -x * Y, -y * Y]); b.push(Y); });
+    const AtA = Array.from({ length: 8 }, (_, i) => Array.from({ length: 8 }, (_, j) => A.reduce((s, r) => s + r[i] * r[j], 0)));
+    const Atb = Array.from({ length: 8 }, (_, i) => A.reduce((s, r, n) => s + r[i] * b[n], 0));
+    const h = solve(AtA, Atb); if (!h) return null;
+    f = p => { const [x, y] = nrm(p), w = h[6] * x + h[7] * y + 1; return [(h[0] * x + h[1] * y + h[2]) / w, (h[3] * x + h[4] * y + h[5]) / w]; };
+  } else { // one code: affine from its 3 points
+    const A = [], b = [];
+    pairs.forEach(([p, q]) => { const [x, y] = nrm(p); A.push([x, y, 1, 0, 0, 0]); b.push(q[0]); A.push([0, 0, 0, x, y, 1]); b.push(q[1]); });
+    const h = solve(A, b); if (!h) return null;
+    f = p => { const [x, y] = nrm(p); return [h[0] * x + h[1] * y + h[2], h[3] * x + h[4] * y + h[5]]; };
+  }
+  const rms = Math.sqrt(pairs.reduce((s, [p, q]) => { const r = f(p); return s + (r[0] - q[0]) ** 2 + (r[1] - q[1]) ** 2; }, 0) / pairs.length);
+  return { map: f, codes: pick.length, rms, px: pairs.map(p => p[0]) };
+}
+
 export function measureOnPhoto(ui, r, back) {
   const all = ['before', 'during', 'after'].flatMap(k => (r.photos[k] || []).map(rel => ({ k, rel })));
-  if (!all.length) { ui.toast('Add a photo of the repair first, with a tape or something of known length in it'); back(); return; }
-  let pick = 0, mode = 'ref', ref = null, refFt = 0, lines = [], boxR = null, img = new Image(), drag = null;
+  if (!all.length) { ui.toast('Add a photo of the repair first, with a scale card, tape or something of known length in it'); back(); return; }
+  let pick = 0, mode = 'ref', ref = null, refFt = 0, lines = [], boxR = null, img = new Image(), drag = null, card = null, looking = false;
+  const cardCache = {};
+  // feet between two photo points: from the scale card if one was found, else from the known length
+  const ftOf = (a, b) => {
+    if (card) { const p = card.map(a), q = card.map(b); return Math.hypot(q[0] - p[0], q[1] - p[1]) / 12; }
+    return ref && refFt ? Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.hypot(ref[1][0] - ref[0][0], ref[1][1] - ref[0][1]) * refFt : 0;
+  };
+  // a box drawn on the photo: average its opposite edges (the card corrects for the angle)
+  const boxFt = ([a, b]) => {
+    const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+    return [(ftOf([x0, y0], [x1, y0]) + ftOf([x0, y1], [x1, y1])) / 2, (ftOf([x0, y0], [x0, y1]) + ftOf([x1, y0], [x1, y1])) / 2];
+  };
+  const scaled = () => !!card || (!!ref && !!refFt);
   const draw = () => {
     const c = document.getElementById('mp-c'); if (!c || !img.width) return;
     const g = c.getContext('2d');
@@ -108,21 +170,21 @@ export function measureOnPhoto(ui, r, back) {
       [a, b].forEach(p => { g.fillStyle = col; g.beginPath(); g.arc(p[0] * sc, p[1] * sc, 7, 0, 7); g.fill(); });
       if (txt) { g.font = '600 20px sans-serif'; g.fillStyle = '#000'; g.fillRect((a[0] + b[0]) / 2 * sc - 4, (a[1] + b[1]) / 2 * sc - 22, g.measureText(txt).width + 8, 26); g.fillStyle = '#fff'; g.fillText(txt, (a[0] + b[0]) / 2 * sc, (a[1] + b[1]) / 2 * sc - 3); }
     };
-    const ftOf = (a, b) => ref && refFt ? Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.hypot(ref[1][0] - ref[0][0], ref[1][1] - ref[0][1]) * refFt : 0;
-    if (ref) seg(ref[0], ref[1], '#ffd23f', refFt ? refFt + ' ft known' : 'known length');
+    if (card) card.px.forEach(p => { g.fillStyle = '#1d9e75'; g.beginPath(); g.arc(p[0] * sc, p[1] * sc, 6, 0, 7); g.fill(); });
+    if (ref && !card) seg(ref[0], ref[1], '#ffd23f', refFt ? refFt + ' ft known' : 'known length');
     lines.forEach(l => seg(l[0], l[1], '#e24b4a', ftOf(l[0], l[1]) ? round2(ftOf(l[0], l[1])) + ' ft' : ''));
     if (boxR) {
       const [a, b] = boxR; g.strokeStyle = '#378add'; g.lineWidth = 4; g.strokeRect(Math.min(a[0], b[0]) * sc, Math.min(a[1], b[1]) * sc, Math.abs(b[0] - a[0]) * sc, Math.abs(b[1] - a[1]) * sc);
-      const wf = ftOf([a[0], 0], [b[0], 0]), hf = ftOf([0, a[1]], [0, b[1]]);
+      const [wf, hf] = boxFt(boxR);
       if (wf) { g.font = '600 20px sans-serif'; g.fillStyle = '#000'; const t = round2(wf) + ' × ' + round2(hf) + ' ft'; g.fillRect(Math.min(a[0], b[0]) * sc, Math.min(a[1], b[1]) * sc - 28, g.measureText(t).width + 10, 26); g.fillStyle = '#fff'; g.fillText(t, Math.min(a[0], b[0]) * sc + 5, Math.min(a[1], b[1]) * sc - 8); }
     }
     const out = document.getElementById('mp-out');
     if (out) {
       const last = lines[lines.length - 1];
-      out.textContent = !ref ? 'Drag along something of known length: a tape, a rail post, a block.'
-        : !refFt ? 'Type the known length below.'
-        : boxR ? `Box ${round2(ftOf([boxR[0][0], 0], [boxR[1][0], 0]))} × ${round2(ftOf([0, boxR[0][1]], [0, boxR[1][1]]))} ft`
-        : last ? `Last line ${round2(ftOf(last[0], last[1]))} ft` : 'Now drag to measure a length, or switch to Box.';
+      const head = card ? `Scale card found (${card.codes === 2 ? 'both codes, angle corrected' : 'one code'}). Measures on the surface the card lies on. ` : looking ? 'Looking for a scale card… ' : '';
+      out.textContent = head + (!scaled() ? (!ref ? 'Drag along something of known length: a tape, a rail post, a block.' : 'Type the known length below.')
+        : boxR ? `Box ${boxFt(boxR).map(round2).join(' × ')} ft`
+        : last ? `Last line ${round2(ftOf(last[0], last[1]))} ft (${round2(ftOf(last[0], last[1]) * 12)} in)` : 'Now drag to measure a length, or switch to Box.');
     }
   };
   const open = () => {
@@ -134,16 +196,16 @@ export function measureOnPhoto(ui, r, back) {
       <p id="mp-out" class="muted"></p>
       <div class="bar"><button data-clear>Clear</button><span class="grow"></span><button data-x>Cancel</button><button class="go" data-use>Use these</button></div>`, e => {
       const b = e.target.closest('button'); if (!b) return;
-      if (b.dataset.ph != null) { pick = +b.dataset.ph; ref = null; refFt = 0; lines = []; boxR = null; open(); return; }
+      if (b.dataset.ph != null) { pick = +b.dataset.ph; ref = null; refFt = 0; lines = []; boxR = null; card = null; open(); return; }
       if (b.dataset.mode) { mode = b.dataset.mode; document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); return; }
       if ('in' in b.dataset) { const el = document.getElementById('mp-ft'); const v = parseFloat(el.value) || 0; if (v) { refFt = round2(v / 12); el.value = refFt; draw(); } return; }
       if ('clear' in b.dataset) { lines = []; boxR = null; draw(); return; }
       if ('x' in b.dataset) { ui.closeModal(); back(); return; }
       if ('use' in b.dataset) {
-        if (!ref || !refFt) { ui.toast('Set the known length first'); return; }
-        const f = (a, c) => Math.hypot(c[0] - a[0], c[1] - a[1]) / Math.hypot(ref[1][0] - ref[0][0], ref[1][1] - ref[0][1]) * refFt;
+        if (!scaled()) { ui.toast('No scale card found: set the known length first'); return; }
+        const f = ftOf;
         r.dims = r.dims || {};
-        if (boxR) { r.dims.L = String(round2(f([boxR[0][0], 0], [boxR[1][0], 0]))); r.dims.W = String(round2(f([0, boxR[0][1]], [0, boxR[1][1]]))); }
+        if (boxR) { const [w, h] = boxFt(boxR); r.dims.L = String(round2(w)); r.dims.W = String(round2(h)); }
         else if (lines.length) { r.dims.L = String(round2(f(lines[0][0], lines[0][1]))); if (lines[1]) r.dims.W = String(round2(f(lines[1][0], lines[1][1]))); }
         r.qty = qtyFor(r) ? round2(qtyFor(r)) : '';
         r.updated = Date.now(); save(); ui.closeModal(); back();
@@ -153,7 +215,15 @@ export function measureOnPhoto(ui, r, back) {
     ftEl.addEventListener('input', () => { refFt = parseFloat(ftEl.value) || 0; draw(); });
     const c = document.getElementById('mp-c');
     img = new Image();
-    img.onload = () => { c.width = Math.min(1400, img.width); c.height = Math.round(c.width * img.height / img.width); draw(); };
+    img.onload = () => {
+      c.width = Math.min(1400, img.width); c.height = Math.round(c.width * img.height / img.width); draw();
+      const rel = all[pick].rel, mine = pick;
+      const use = found => { if (mine !== pick) return; card = scaleFrom(found, img.width); looking = false;
+        if (card && mode === 'ref') { mode = 'line'; document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x.dataset.mode === 'line')); }
+        draw(); };
+      if (cardCache[rel]) use(cardCache[rel]);
+      else { looking = true; draw(); N.findScale(rel).then(f => { cardCache[rel] = f; use(f); }).catch(() => { looking = false; draw(); }); }
+    };
     img.src = fileUrl(all[pick].rel);
     const at = e => { const rc = c.getBoundingClientRect(); return [(e.clientX - rc.left) / rc.width * img.width, (e.clientY - rc.top) / rc.height * img.height]; };
     c.addEventListener('pointerdown', e => { c.setPointerCapture(e.pointerId); drag = [at(e), at(e)]; });

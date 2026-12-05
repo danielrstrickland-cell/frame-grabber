@@ -1,4 +1,5 @@
-import { findDuplicates, logEvent } from './state.js';
+import { findDuplicates, logEvent, codeOf } from './state.js';
+import { ask, collect, pending as aiPending, ready as aiReady } from './claude.js';
 import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
   FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
 import { newRepair, editRepair, repairRows } from './repairs.js';
@@ -335,6 +336,8 @@ function renderUnitCard() {
     ${meta.doneNote ? `<div class="small muted">${esc(meta.doneNote)}</div>` : ''}
     <div class="stats"><div><b>${vids.length}</b>videos</div><div><b>${shots.length}</b>photos</div><div><b>${clips}</b>clips</div><div><b>${on('repairs') ? reps.length : calls}</b>${on('repairs') ? 'repairs' : 'callouts'}</div></div>
     ${on('access') && (acc.key || acc.pets || acc.call || acc.away || acc.note) ? `<div class="bcard"><h4>Access</h4>${[acc.key ? 'Key: ' + esc(acc.key) : '', acc.pets ? 'Pets' : '', acc.call ? 'Call first' : '', acc.away ? 'Resident away' : '', esc(acc.note || '')].filter(Boolean).join(' · ')}</div>` : ''}
+    ${on('claude') && meta.aiSummary ? `<div class="bcard"><h4>✦ Claude's summary · goes in the next PDF</h4><div class="small">${esc(meta.aiSummary)}</div></div>` : ''}
+    ${on('claude') && aiPending().some(([, p]) => p.kind === 'summary' && p.ref === u) ? '<div class="small muted">✦ Waiting for Claude (field app)…</div>' : ''}
     ${shots.length ? `<div class="thumbs">${shots.map(s => `<div class="t${s.saved ? '' : ' unsaved'}" data-shot="${esc(s.id)}"><img loading="lazy" src="${esc(fileUrl(s.final || s.raw, s.finalAt || 1))}" alt=""><span>${s.seq}</span></div>`).join('')}</div>` : ''}
     ${reps.length ? `<div>${repairRows(reps)}</div>` : ''}
     <div class="actions">
@@ -346,6 +349,7 @@ function renderUnitCard() {
       ${on('asbuilt') && reps.length ? '<button data-a="asbuilt">As-built for this unit</button>' : ''}
       ${vids.length ? `<button data-a="zip">${meta.zippedAt ? 'Zip originals again' : 'Zip original videos'}</button>` : ''}
       ${on('access') ? '<button data-a="access">Access notes</button>' : ''}
+      ${on('claude') ? `<button data-a="aisum">✦ ${meta.aiSummary ? 'Ask Claude again' : 'Claude summary'}</button>` : ''}
       <button data-a="balc">Balcony type</button>
       <button data-a="done">${st === 'done' ? 'Mark not done' : 'Mark unit done'}</button>
     </div>
@@ -364,6 +368,16 @@ $('b-unit').addEventListener('click', async e => {
   if (a === 'repair') { const r = newRepair({ unit: u, drop: selDrop || dropsForUnit(u)[0] }); save(); editRepair(ui, r.id, { fresh: true }); }
   if (a === 'asbuilt') asBuilt(ui, { unit: u }).catch(x => ui.toast('Could not make it: ' + x.message));
   if (a === 'access') accessSheet(u);
+  if (a === 'aisum') {
+    if (!aiReady()) { ui.toast('Pick your Drive folder and switch on the Claude helper in Settings first'); return; }
+    const sh = shotsFor(u);
+    await ask('summary', u, {
+      unit: u, stack: stackOf(u), floor: floorOf(u),
+      photos: sh.map(s => `Photo ${s.seq}: ${s.note || '(no note)'}`), callouts: calloutsFor(u).map(c => `${c.n}. ${c.desc}`),
+      repairs: repairsFor(u).map(r => `#${r.num} ${(codeOf(r.item) || {}).name || r.type || 'repair'} ${r.where || ''}`),
+    }, sh.slice(0, 4).map(s => s.final || s.raw));
+    ui.toast('Asked Claude: the summary arrives when the field app is open'); renderUnitCard();
+  }
   if (a === 'balc') balconySheet(u, selDrop || dropsForUnit(u)[0]);
   if (a === 'videos') { filterUnit = u; ui.showView('videos'); }
   if (a === 'done') { const m = unitMeta(u); m.done = !m.done; if (m.done) m.doneAt = Date.now(); else { delete m.doneNote; delete m.doneAt; } save(); ui.changed(); }
@@ -435,6 +449,7 @@ async function makePdf(u, btn) {
     if (on('modelpdf') && building) {
       try { const url = building.snapshot(u); data.model = await N.saveImage('model/Unit' + u + '.jpg', url.split(',')[1]); } catch (x) { console.warn('snapshot', x); }
     }
+    if (on('claude') && S.units[u] && S.units[u].aiSummary) data.summary = S.units[u].aiSummary;
     const rel = await N.unitPdf(data);
     const m = unitMeta(u);
     m.pdf = rel; m.pdfAt = Date.now(); m.pdfExported = false;
@@ -503,7 +518,7 @@ async function rescan(quiet) {
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
 
 async function readQr(list, quiet) {
-  const btn = $('qr-read'); let found = 0;
+  const btn = $('qr-read'); let found = 0, asked = 0;
   const valid = knownUnits().map(u => u.unit);
   const speech = N.speechReady();
   for (let i = 0; i < list.length; i++) {
@@ -516,6 +531,15 @@ async function readQr(list, quiet) {
       else if (speech) {
         const t = await N.transcribe(v.uri, 0, Math.min(15000, v.duration || 15000));
         if (t && t.unit) { v.unit = t.unit; v.tagSrc = 'voice'; found++; }
+      }
+      if (!v.unit && aiReady() && asked < 40) {
+        asked++;
+        const rels = [];
+        for (const [k, ms] of [[0, 1000], [1, 3000], [2, 6000]]) {
+          if (v.duration && ms > v.duration) continue;
+          try { const g = await N.grab(v.uri, ms, 'tag_' + v.id + '_' + k, v.proxy || ''); rels.push(g.file); } catch (e) {}
+        }
+        if (rels.length) await ask('tag', v.id, { video: v.name, valid }, rels);
       }
     } catch (e) { v.qr = true; }
     save(); // keep each answer as it comes, so leaving the app mid-way doesn't mean reading these again
@@ -580,7 +604,7 @@ function renderVideos() {
   $('vid-filter').innerHTML = vidMode === 'dups' ? `Duplicates: ${dups.length} · <a href="#" data-vmode="list">back to videos</a>`
     : vidMode === 'trash' ? `Trash: ${trash.length} · <a href="#" data-vmode="list">back to videos</a>`
     : filterUnit ? `Showing Unit ${esc(filterUnit)} · <a href="#" id="clear-filter">show all</a>${links}` : `${live.length} videos${links}`;
-  const SRC = { qr: 'QR card', ocr: 'written number', voice: 'spoken', group: 'same group', you: 'set by you' };
+  const SRC = { qr: 'QR card', ocr: 'written number', voice: 'spoken', group: 'same group', you: 'set by you', claude: 'read by Claude' };
   const meta = v => { const n = (v.anns || []).length, c = (v.clips || []).length, p = Object.values(S.shots).filter(s => s.videoId === v.id).length;
     return `${esc(fmtDate(v.start))} · ${fmtClock((v.duration || 0) / 1000)} · ${esc(v.folder || '')}${n || p || c ? ` · ${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}, ${c} clip${c === 1 ? '' : 's'}` : ''}`; };
   if (vidMode === 'dups') {
@@ -699,6 +723,8 @@ function renderSettings() {
     <div class="btype"><div class="field"><label for="cd-code">Code</label><input id="cd-code" placeholder="C-2"></div><div class="field"><label for="cd-name">Name</label><input id="cd-name" placeholder="Concrete spall repair"></div>
     <div class="field"><label for="cd-unit">Measured in</label><select id="cd-unit"><option>SF</option><option>LF</option><option>CF</option><option>EA</option></select></div></div>
     <div class="bar tight"><button data-codeadd>Add type</button></div></div>
+    <div class="card"><h3>Smart scale cards</h3><p class="muted small">Business-card size, a QR code at each end 2.5 in apart. Lay one flat next to a repair in the photo and Measure on photo sets the scale and corrects the angle by itself. Print at 100% (actual size), check the 2 in bar with a tape, then laminate.</p>
+    <div class="row wrap"><button id="s-scale">Print scale cards</button><button id="s-scale-pdf">Open the PDF</button></div></div>
     <div class="card"><h3>Stages</h3><p class="small">${stagesList().map(([, n], i) => `<span class="st" style="background:${stageColor(i, stagesList().length)};color:#fff">${esc(n)}</span>`).join(' ')}</p><p class="muted small">From the field app when synced, so both apps match.</p></div>
     <div class="card"><h3>Make documents</h3>
     <div class="field"><label for="s-adrop">Drop</label><select id="s-adrop"><option value="">All drops</option>${balDrops.map(d => `<option value="${esc(d)}">Drop ${esc(d)}</option>`).join('')}</select></div>
@@ -737,6 +763,7 @@ function renderSettings() {
     <div class="sw"><span>Read repairs, drops and bid items from the field app</span>${tog('read', sy.read, 'data-sync')}</div>
     <div class="sw"><span>Send repairs made here back to the field app</span>${tog('write', sy.write, 'data-sync')}</div>
     <div class="bar"><span class="grow">${sy.backupTree ? 'Backup folder: <b>' + esc(sy.backupName || 'picked') + '</b>' : '<span class="muted">No tablet backup folder (Downloads usually)</span>'}</span><button id="s-bfold">${sy.backupTree ? 'Change' : 'Pick folder'}</button></div>
+    ${on('claude') ? `<div class="bar"><span class="grow small muted">✦ Claude helper: ${aiPending().length ? aiPending().length + ' waiting for the field app' : 'nothing waiting'}. Answers come when the field app is open somewhere with Tablet app sync on.</span><button id="s-aipoll">Check for answers</button></div>` : ''}
     <div class="bar"><span class="grow small muted">${sy.lastAt ? 'Last read ' + esc(fmtDate(sy.lastAt)) + ' · ' + esc(sy.lastFrom || '') : 'Not read yet'}</span><button class="go" id="s-syncnow">Sync now</button></div></div>` : ''}`));
   const groups = {};
   FEATURES.forEach(([k, l, g]) => (groups[g] = groups[g] || []).push([k, l]));
@@ -791,6 +818,8 @@ $('settings').addEventListener('click', async e => {
     try { const tree = await N.pickFolder('backup'); if (!tree) return; let name = tree; try { name = await N.folderName(tree); } catch (x) {} S.settings.sync.backupTree = tree; S.settings.sync.backupName = name; save(); renderSettings(); } catch (x) { ui.toast(x.message); }
   }
   if (b.id === 's-syncnow') syncNow(true);
+  if (b.id === 's-aipoll') aiPoll(true);
+  if (b.id === 's-scale' || b.id === 's-scale-pdf') { try { const rel = await N.scaleCards(b.id === 's-scale'); if (b.id === 's-scale-pdf') N.openFile(rel, 'application/pdf'); } catch (x) { ui.toast('Could not make them: ' + x.message); } }
   if (b.dataset.btsave) {
     const t = S.settings.balconyTypes.find(x => x.id === b.dataset.btsave); if (!t) return;
     Object.assign(t, readBalcony('bt-' + t.id, t)); delete t.guess;
@@ -919,8 +948,35 @@ if (isTablet) {
   const paint = () => N.setBackdrop(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#141312');
   paint(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
 }
-const editor = createEditor(ui);
-onNative('resume', () => { if (S.settings.sources.length) rescan(true); syncNow(false); fetchWind(); if (building) building.sunNow(); });
+const editor = createEditor(ui, shot => {
+  if (!aiReady()) return;
+  ask('note', shot.id, { unit: shot.unit, video: (S.videos[shot.videoId] || {}).name || '', at: fmtTime(shot.t) }, [shot.raw])
+    .then(() => { editor.aiLine(); }).catch(e => logEvent('claude', e.message));
+});
+// answers from Claude (via the field app) land here
+function applyAnswer(a, p) {
+  if (p.kind === 'note') {
+    const s = S.shots[p.ref]; if (!s) return;
+    const c = codeOf(a.type);
+    s.ai = { note: String(a.note || '').trim(), type: a.type || '', typeName: c ? c.name : '' };
+    if (!s.note && s.ai.note) { s.note = s.ai.note; s.noteBy = 'claude'; }
+    editor.aiLine();
+  }
+  if (p.kind === 'summary') { const m = unitMeta(p.ref); m.aiSummary = String(a.text || '').trim(); m.aiAt = Date.now(); }
+  if (p.kind === 'tag') {
+    const v = S.videos[p.ref], u = String(a.unit || '').replace(/\D/g, '');
+    if (v && !v.unit && u && knownUnits().some(k => k.unit === u)) { v.unit = u; v.tagSrc = 'claude'; regroup(); }
+  }
+}
+async function aiPoll(loud) {
+  if (!aiPending().length) { if (loud) ui.toast('Nothing waiting on Claude'); return; }
+  const n = await collect(applyAnswer);
+  if (n) { ui.toast(`Claude answered ${n} request${n > 1 ? 's' : ''}`); ui.changed(); }
+  else if (loud) ui.toast(`Still waiting: open the field app (with Tablet app sync on) so Claude can answer`);
+  if (view === 'settings') renderSettings();
+}
+setInterval(() => aiPoll(false), 90e3);
+onNative('resume', () => { if (S.settings.sources.length) rescan(true); syncNow(false); aiPoll(false); fetchWind(); if (building) building.sunNow(); });
 onNative('pause', () => save(true));
 stats();
 ui.showView('building');

@@ -129,6 +129,12 @@ public final class Pdfs {
         }
         y += 16;
         if (model != null && model.isFile()) y = Math.max(y, M + 50 + 30 + 18 + 190);
+        String summary = j.optString("summary");
+        if (!summary.isEmpty()) {
+            c.drawText("Summary", M, y, inkB);
+            y += 8;
+            y += text(c, summary, ink, M, y, W - 2 * M) + 16;
+        }
         c.drawText("Damage summary", M, y, inkB);
         y += 8;
         Paint thin = new Paint();

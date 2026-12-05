@@ -7,7 +7,7 @@ import { drawAnns, drawAnn, hitAnn, drawStampAndMark, loadImage, renderPhoto, st
 const $ = id => document.getElementById(id);
 const FRAME = 1 / 30;
 
-export function createEditor(ui) {
+export function createEditor(ui, onNote) {
   const vid = $('vid'), ov = $('ov'), stage = $('ed-stage');
   const g = ov.getContext('2d');
   const E = {
@@ -437,6 +437,7 @@ export function createEditor(ui) {
       S.shots[id] = shot; save(); ui.changed();
       await openPhoto(shot);
       noteFromAudio(shot, true);
+      if (onNote) onNote(shot);
     } catch (e) { ui.toast('Could not grab that frame: ' + e.message); }
     finally { $('tp-grab').disabled = false; }
   }
@@ -448,8 +449,19 @@ export function createEditor(ui) {
     vid.pause();
     ui.showView('editor');
     $('ed-note').value = shot.note || '';
+    aiLine(shot);
     refresh(); layout();
   }
+  // Claude's suggestion for this photo (from the field app), when there is one
+  function aiLine(shot) {
+    const box = $('ph-ai'); if (!box) return;
+    const a = shot && shot.ai;
+    const waiting = shot && Object.values(S.ai || {}).some(p => p.kind === 'note' && p.ref === shot.id);
+    if (a && a.note && a.note !== shot.note) { $('ph-ai-t').textContent = '✦ Claude: ' + a.note + (a.typeName ? ' · ' + a.typeName : ''); $('ph-ai-use').hidden = false; box.hidden = false; }
+    else if (waiting) { $('ph-ai-t').textContent = '✦ Waiting for Claude (field app)…'; $('ph-ai-use').hidden = true; box.hidden = false; }
+    else box.hidden = true;
+  }
+  $('ph-ai-use').addEventListener('click', () => { const s = E.shot; if (!s || !s.ai) return; s.note = s.ai.note; $('ed-note').value = s.note; save(); aiLine(s); });
 
   async function noteFromAudio(shot, quiet) {
     const v = S.videos[shot.videoId];
@@ -564,5 +576,6 @@ export function createEditor(ui) {
 
   refreshTools();
   return { openVideo, openPhoto, finalize, back: () => { if (E.mode === 'photo') { backToVideo(); return true; } return false; }, get state() { return E; }, refresh, placeNative,
+    aiLine: () => { if (E.mode === 'photo' && E.shot) aiLine(E.shot); },
     playersTried: () => (S.settings.playback || {}), resetPlayers: () => { S.settings.playback = {}; save(); } };
 }
