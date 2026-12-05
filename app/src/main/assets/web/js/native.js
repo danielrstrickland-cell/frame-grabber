@@ -100,7 +100,7 @@ const mock = {
       : [{ docId: 'f1', uri: 'x', name: 'DCIM', dir: true, video: false }, { docId: 'f2', uri: 'y', name: 'Movies', dir: true, video: false }];
     done(id, d);
   },
-  probe(id, uri) { done(id, { duration: 42000, width: 1920, height: 1080, rotation: 0, recorded: 0 }); },
+  probe(id, uri) { done(id, { duration: 42000, width: 1920, height: 1080, rotation: 0, recorded: 0, vcodec: 'video/avc', needsCopy: uri.endsWith('#5') }); },
   grab(id, uri, ms, shot) {
     const v = document.querySelector('video');
     const c = document.createElement('canvas');

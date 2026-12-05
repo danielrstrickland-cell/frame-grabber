@@ -61,6 +61,31 @@ public final class Media {
         } finally {
             r.release();
         }
+        // What the picture is coded in: the tablet's web player only reliably shows plain H.264.
+        // iPhone HDR is Dolby Vision / HLG HEVC and needs a playback copy.
+        android.media.MediaExtractor x = new android.media.MediaExtractor();
+        try {
+            x.setDataSource(ctx, uri, null);
+            for (int i = 0; i < x.getTrackCount(); i++) {
+                android.media.MediaFormat f = x.getTrackFormat(i);
+                String mime = f.getString(android.media.MediaFormat.KEY_MIME);
+                if (mime == null || !mime.startsWith("video/")) continue;
+                int transfer = f.containsKey(android.media.MediaFormat.KEY_COLOR_TRANSFER) ? f.getInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER) : 0;
+                boolean hdr = transfer == android.media.MediaFormat.COLOR_TRANSFER_ST2084 || transfer == android.media.MediaFormat.COLOR_TRANSFER_HLG;
+                o.put("vcodec", mime);
+                o.put("hdr", hdr);
+                o.put("needsCopy", hdr || !"video/avc".equals(mime));
+                if (o.optDouble("fps", 0) <= 0 && f.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
+                    try { o.put("fps", f.getInteger(android.media.MediaFormat.KEY_FRAME_RATE)); }
+                    catch (Exception e) { try { o.put("fps", f.getFloat(android.media.MediaFormat.KEY_FRAME_RATE)); } catch (Exception ignored) {} }
+                }
+                break;
+            }
+        } catch (Exception e) {
+            if (!o.has("vcodec")) o.put("vcodec", "unknown");
+        } finally {
+            x.release();
+        }
         return o;
     }
 

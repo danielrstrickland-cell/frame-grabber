@@ -197,8 +197,11 @@ export function createEditor(ui) {
   vid.addEventListener('play', () => $('tp-play').classList.add('playing'));
   vid.addEventListener('pause', () => $('tp-play').classList.remove('playing'));
   let stallTimer = 0;
-  const watch = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { if (vid.readyState < 1) fallback('no picture after 8 s'); }, 8000); };
-  vid.addEventListener('loadedmetadata', () => { clearTimeout(stallTimer); layout(); timeline(); $('ed-msg').hidden = true; });
+  // no first frame within 8 s means the player can read the file but can't show it
+  const watch = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { if (vid.readyState < 2) fallback('no picture after 8 s'); }, 8000); };
+  vid.addEventListener('loadeddata', () => clearTimeout(stallTimer));
+  vid.addEventListener('loadedmetadata', () => { layout(); timeline(); });
+  vid.addEventListener('loadeddata', () => { $('ed-msg').hidden = true; });
   // The tablet's web player can't show some camera files (iPhone Dolby Vision/HDR .mov). Make a 1080p playback
   // copy once; photos and clips still come from the original at full resolution.
   vid.addEventListener('error', () => fallback('error ' + (vid.error ? vid.error.code : 0)));
@@ -206,7 +209,7 @@ export function createEditor(ui) {
     clearTimeout(stallTimer);
     const v = E.video; if (!v || E.mode !== 'video') return;
     const code = why;
-    if (v.proxy && !E.proxyTried) { v.proxy = ''; save(); }
+    if (v.proxy && !E.proxyTried) { N.deleteFile(v.proxy); v.proxy = ''; save(); }
     if (E.proxyTried) { showMsg('This video won\'t play here (' + code + '). Frame grabs still work: drag the timeline and tap Grab photo.'); return; }
     E.proxyTried = true;
     showMsg('Getting this video ready to play… 0%');
@@ -217,7 +220,7 @@ export function createEditor(ui) {
       if (E.video === v) { vid.src = fileUrl(r.rel, Date.now()); vid.load(); watch(); }
     }).catch(e => showMsg('This video won\'t play here: ' + e.message));
   }
-  onNative('proxy', p => { if (E.video && !$('ed-msg').hidden) showMsg('Getting this video ready to play… ' + p.pct + '%'); });
+  onNative('proxy', p => { if (E.video && E.mode === 'video' && !E.video.proxy && !$('ed-msg').hidden) showMsg('Getting this video ready to play… ' + p.pct + '%'); });
   const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
   let raf = 0;
   const tick = () => { raf = 0; draw(); playhead(); };
@@ -424,13 +427,26 @@ export function createEditor(ui) {
     if (!E.video || E.video.id !== v.id) {
       E.video = v;
       E.proxyTried = false;
-      vid.src = v.proxy ? fileUrl(v.proxy) : mediaUrl(v.uri);
-      vid.load();
-      watch();
+      $('ed-msg').hidden = true;
+      if (v.proxy) { vid.src = fileUrl(v.proxy); vid.load(); watch(); }
+      else startVideo(v);
     } else E.video = v;
     if (atTime != null) vid.addEventListener('loadedmetadata', () => { vid.currentTime = atTime; }, { once: true });
     ui.showView('editor');
     refresh(); layout();
+  }
+
+  // Camera files the web player can't show (iPhone HDR / Dolby Vision, HEVC) go straight to a playback copy.
+  async function startVideo(v) {
+    if (v.vcodec === undefined) {
+      showMsg('Opening…');
+      try { const p = await N.probe(v.uri); v.vcodec = p.vcodec || ''; v.needsCopy = !!p.needsCopy; if (p.fps && !v.fps) v.fps = p.fps; save(); }
+      catch (e) { v.vcodec = ''; v.needsCopy = false; }
+    }
+    if (E.video !== v) return;
+    if (v.needsCopy) { fallback('needs a playback copy'); return; }
+    $('ed-msg').hidden = true;
+    vid.src = mediaUrl(v.uri); vid.load(); watch();
   }
 
   function refresh() {

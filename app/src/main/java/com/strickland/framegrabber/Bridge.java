@@ -402,15 +402,27 @@ public class Bridge {
     }
 
     /** Playback copy of a video; reuses one already made. Answers {rel}. */
+    /** Callbacks waiting on a playback copy that's already being made, so reopening a video doesn't start a second one. */
+    private final java.util.Map<String, java.util.List<String>> proxyWaiting = new java.util.HashMap<>();
+
     @JavascriptInterface public void makeProxy(String cb, String uri, String id) {
         final String sid = safe(id);
         final File out = new File(files(), "proxy/" + sid + ".mp4");
-        if (out.isFile() && out.length() > 0) { act.reply(cb, true, "{\"rel\":\"proxy/" + sid + ".mp4\"}"); return; }
-        act.runOnUiThread(() -> Clips.proxy(act, Uri.parse(uri), out, new Clips.Done() {
-            @Override public void ok(File f) { act.reply(cb, true, "{\"rel\":\"proxy/" + sid + ".mp4\"}"); }
-            @Override public void fail(String msg) { out.delete(); act.reply(cb, false, JSONObject.quote(msg)); }
-            @Override public void progress(int pct) { act.event("proxy", "{\"id\":" + JSONObject.quote(sid) + ",\"pct\":" + pct + "}"); }
-        }));
+        final String okJson = "{\"rel\":\"proxy/" + sid + ".mp4\"}";
+        act.runOnUiThread(() -> {
+            if (out.isFile() && out.length() > 0 && !proxyWaiting.containsKey(sid)) { act.reply(cb, true, okJson); return; }
+            java.util.List<String> w = proxyWaiting.get(sid);
+            if (w != null) { w.add(cb); return; }
+            w = new java.util.ArrayList<>();
+            w.add(cb);
+            proxyWaiting.put(sid, w);
+            out.delete();
+            Clips.proxy(act, Uri.parse(uri), out, new Clips.Done() {
+                @Override public void ok(File f) { for (String c : proxyWaiting.remove(sid)) act.reply(c, true, okJson); }
+                @Override public void fail(String msg) { out.delete(); for (String c : proxyWaiting.remove(sid)) act.reply(c, false, JSONObject.quote(msg)); }
+                @Override public void progress(int pct) { act.event("proxy", "{\"id\":" + JSONObject.quote(sid) + ",\"pct\":" + pct + "}"); }
+            });
+        });
     }
 
     /** Cuts a clip with its markups burned in; the file lands in the app's clips folder. */
