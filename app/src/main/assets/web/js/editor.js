@@ -196,21 +196,25 @@ export function createEditor(ui) {
   });
   vid.addEventListener('play', () => $('tp-play').classList.add('playing'));
   vid.addEventListener('pause', () => $('tp-play').classList.remove('playing'));
-  vid.addEventListener('loadedmetadata', () => { layout(); timeline(); $('ed-msg').hidden = true; });
+  let stallTimer = 0;
+  const watch = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { if (vid.readyState < 1) fallback('no picture after 8 s'); }, 8000); };
+  vid.addEventListener('loadedmetadata', () => { clearTimeout(stallTimer); layout(); timeline(); $('ed-msg').hidden = true; });
   // The tablet's web player can't show some camera files (iPhone HEVC/HDR .mov). Make a 720p playback
   // copy once; photos and clips still come from the original at full resolution.
-  vid.addEventListener('error', () => {
+  vid.addEventListener('error', () => fallback('error ' + (vid.error ? vid.error.code : 0)));
+  function fallback(why) {
+    clearTimeout(stallTimer);
     const v = E.video; if (!v || E.mode !== 'video') return;
-    const code = vid.error ? vid.error.code : 0;
+    const code = why;
     if (v.proxy && !E.proxyTried) { v.proxy = ''; save(); }
-    if (E.proxyTried) { showMsg('This video won\'t play here (error ' + code + '). Frame grabs still work: drag the timeline and tap Grab photo.'); return; }
+    if (E.proxyTried) { showMsg('This video won\'t play here (' + code + '). Frame grabs still work: drag the timeline and tap Grab photo.'); return; }
     E.proxyTried = true;
     showMsg('Getting this video ready to play… 0%');
     N.makeProxy(v.uri, v.id).then(r => {
       v.proxy = r.rel; save();
-      if (E.video === v) { vid.src = fileUrl(r.rel, Date.now()); vid.load(); }
+      if (E.video === v) { vid.src = fileUrl(r.rel, Date.now()); vid.load(); watch(); }
     }).catch(e => showMsg('This video won\'t play here: ' + e.message + '. Frame grabs still work: drag the timeline and tap Grab photo.'));
-  });
+  }
   onNative('proxy', p => { if (E.video && !$('ed-msg').hidden) showMsg('Getting this video ready to play… ' + p.pct + '%'); });
   const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
   let raf = 0;
@@ -420,6 +424,7 @@ export function createEditor(ui) {
       E.proxyTried = false;
       vid.src = v.proxy ? fileUrl(v.proxy) : mediaUrl(v.uri);
       vid.load();
+      watch();
     } else E.video = v;
     if (atTime != null) vid.addEventListener('loadedmetadata', () => { vid.currentTime = atTime; }, { once: true });
     ui.showView('editor');

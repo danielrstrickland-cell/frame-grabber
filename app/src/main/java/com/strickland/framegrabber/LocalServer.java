@@ -2,7 +2,7 @@ package com.strickland.framegrabber;
 
 import android.content.ContentResolver;
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
+import android.os.ParcelFileDescriptor;
 import android.net.Uri;
 import android.util.Log;
 
@@ -14,6 +14,8 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
@@ -139,17 +141,20 @@ public class LocalServer extends Thread {
         if (uriStr == null) { status(out, 400, "Bad Request"); return; }
         Uri uri = Uri.parse(uriStr);
         ContentResolver cr = ctx.getContentResolver();
-        AssetFileDescriptor afd;
-        try { afd = cr.openAssetFileDescriptor(uri, "r"); } catch (Exception e) { afd = null; }
-        if (afd == null) { status(out, 404, "Not Found"); return; }
-        try (AssetFileDescriptor fd = afd; FileInputStream fis = fd.createInputStream()) {
-            long len = fd.getLength();
-            if (len < 0) len = fis.getChannel().size() - fd.getStartOffset();
+        ParcelFileDescriptor pfd;
+        try { pfd = cr.openFileDescriptor(uri, "r"); } catch (Exception e) { pfd = null; }
+        if (pfd == null) { status(out, 404, "Not Found"); return; }
+        // A plain channel on the raw descriptor with positional reads: the stream from an
+        // AssetFileDescriptor keeps its own position on newer Android and ignored seeks, so every
+        // range came back from the start of the file and the player stalled on a grey frame.
+        try (ParcelFileDescriptor fd = pfd; FileInputStream fis = new FileInputStream(fd.getFileDescriptor()); FileChannel ch = fis.getChannel()) {
+            long len = fd.getStatSize();
+            if (len <= 0) len = ch.size();
             String type = cr.getType(uri);
             if (type == null) type = mimeFor(uri.getLastPathSegment() == null ? "" : uri.getLastPathSegment());
             // the web player is happier with .mov from phones when it's called mp4 (same container family)
             if ("video/quicktime".equals(type)) type = "video/mp4";
-            streamRange(out, fis, fd.getStartOffset(), len, type, range, head);
+            streamRange(out, ch, len, type, range, head);
         }
     }
 
@@ -158,12 +163,12 @@ public class LocalServer extends Thread {
         File base = ctx.getFilesDir();
         File f = new File(base, rel);
         if (!f.getCanonicalPath().startsWith(base.getCanonicalPath()) || !f.isFile()) { status(out, 404, "Not Found"); return; }
-        try (FileInputStream fis = new FileInputStream(f)) {
-            streamRange(out, fis, 0, f.length(), mimeFor(f.getName()), range, head);
+        try (FileInputStream fis = new FileInputStream(f); FileChannel ch = fis.getChannel()) {
+            streamRange(out, ch, f.length(), mimeFor(f.getName()), range, head);
         }
     }
 
-    private void streamRange(OutputStream out, FileInputStream fis, long base, long len, String type, String range, boolean head) throws IOException {
+    private void streamRange(OutputStream out, FileChannel ch, long len, String type, String range, boolean head) throws IOException {
         long start = 0, end = len - 1;
         boolean partial = false;
         if (range != null && range.startsWith("bytes=")) {
@@ -185,7 +190,7 @@ public class LocalServer extends Thread {
             }
         }
         // answer open-ended ranges in 4 MB pieces; the player asks for the next piece itself
-        if (partial && end - start + 1 > 4L * 1024 * 1024 && (range.endsWith("-") || range.contains("-,"))) end = start + 4L * 1024 * 1024 - 1;
+        if (partial && end - start + 1 > 4L * 1024 * 1024 && range.trim().endsWith("-")) end = start + 4L * 1024 * 1024 - 1;
         long count = end - start + 1;
         StringBuilder sb = new StringBuilder();
         sb.append(partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n");
@@ -196,13 +201,15 @@ public class LocalServer extends Thread {
         sb.append("Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
         if (head) { out.flush(); return; }
-        fis.getChannel().position(base + start);
-        byte[] buf = new byte[256 * 1024];
-        long left = count;
+        ByteBuffer buf = ByteBuffer.allocate(256 * 1024);
+        long pos = start, left = count;
         while (left > 0) {
-            int n = fis.read(buf, 0, (int) Math.min(buf.length, left));
-            if (n < 0) break;
-            out.write(buf, 0, n);
+            buf.clear();
+            if (left < buf.capacity()) buf.limit((int) left);
+            int n = ch.read(buf, pos);
+            if (n <= 0) break;
+            out.write(buf.array(), 0, n);
+            pos += n;
             left -= n;
         }
         out.flush();
