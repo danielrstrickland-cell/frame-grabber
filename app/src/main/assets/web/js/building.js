@@ -132,12 +132,18 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const stuccoN = normalTex(256, (u, v) => n1(u, v) * .7 + n2(u, v) * .5, 3.2); stuccoN.repeat.set(.11, .11);
   const roughN = normalTex(128, (u, v) => n1(u, v), 1.2); roughN.repeat.set(90, 6);
   // window textures: bronze frames around dark glass. frames are rough, glass is a mirror for the sky
-  function paneTex(panes, rough) {
+  function paneTex(panes, rough, rows, louvers) {
     const t = canvasTex(256, 256, (g, w, h) => {
       g.fillStyle = rough ? '#101010' : '#141d24'; g.fillRect(0, 0, w, h);
-      g.fillStyle = rough ? '#9a9a9a' : '#3d3026';
-      const b = 9; g.fillRect(0, 0, w, b); g.fillRect(0, h - b, w, b); g.fillRect(0, 0, b, h); g.fillRect(w - b, 0, b, h);
-      for (let i = 1; i < panes; i++) g.fillRect(w * i / panes - 4, 0, 8, h);
+      if (louvers) { // white plantation shutters behind the glass, as most units have
+        g.fillStyle = rough ? '#4a4a4a' : '#cfccc4'; g.fillRect(0, 0, w, h);
+        g.fillStyle = rough ? '#5a5a5a' : '#a9a69d'; for (let y = 0; y < h; y += 9) g.fillRect(0, y, w, 3);
+        if (!rough) { g.fillStyle = 'rgba(20,34,46,.28)'; g.fillRect(0, 0, w, h); }
+      }
+      g.fillStyle = rough ? '#9a9a9a' : '#2b221b';
+      const b = 11; g.fillRect(0, 0, w, b); g.fillRect(0, h - b, w, b); g.fillRect(0, 0, b, h); g.fillRect(w - b, 0, b, h);
+      for (let i = 1; i < panes; i++) g.fillRect(w * i / panes - 5, 0, 10, h);
+      for (let i = 1; i < (rows || 1); i++) g.fillRect(0, h * i / rows - 5, w, 10);
       if (!rough) { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,.07)'); gr.addColorStop(1, 'rgba(0,0,0,.18)'); g.fillStyle = gr; g.fillRect(b, b, w - 2 * b, h - 2 * b); }
     });
     if (rough) t.colorSpace = THREE.NoColorSpace;
@@ -146,6 +152,24 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const glassShow = n => { const m = new THREE.MeshStandardMaterial({ map: paneTex(n, false), roughnessMap: paneTex(n, true), roughness: 1, metalness: .9, envMapIntensity: 2.4 }); m.userData.keepEnv = true; return m; };
   water2.userData.keepEnv = water3.userData.keepEnv = true;
   const glass2 = glassShow(2), glass4 = glassShow(4), glass1 = glassShow(1);
+  // the building's own windows: four lites in a dark bronze frame; many with white shutters inside
+  const winDark = (() => { const m = new THREE.MeshStandardMaterial({ map: paneTex(2, false, 2), roughnessMap: paneTex(2, true, 2), roughness: 1, metalness: .9, envMapIntensity: 2.4 }); m.userData.keepEnv = true; return m; })();
+  const winShut = (() => { const m = new THREE.MeshStandardMaterial({ map: paneTex(2, false, 2, true), roughness: .22, metalness: 0, envMapIntensity: 1.6 }); m.userData.keepEnv = true; return m; })();
+  const winTop = (() => { const m = new THREE.MeshStandardMaterial({ map: paneTex(3, false, 2), roughnessMap: paneTex(3, true, 2), roughness: 1, metalness: .9, envMapIntensity: 2.4 }); m.userData.keepEnv = true; return m; })();
+  // instanced detail for showcase: white window surrounds and top-floor bays; accordion storm shutter blades
+  const unitBox = new THREE.BoxGeometry(1, 1, 1), dummy = new THREE.Object3D();
+  const detail = new THREE.Group(); scene.add(detail);
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf6f3ec, roughness: .9 }), bladeMat = new THREE.MeshStandardMaterial({ color: 0xeeeae2, roughness: .55, metalness: .25 });
+  function setDetail(trims, blades) {
+    detail.children.slice().forEach(m => { detail.remove(m); m.dispose && m.dispose(); });
+    [[trims, trimMat, true], [blades, bladeMat, false]].forEach(([list, mat, cast]) => {
+      if (!list.length) return;
+      const im = new THREE.InstancedMesh(unitBox, mat, list.length);
+      list.forEach((mx, i) => im.setMatrixAt(i, mx));
+      im.castShadow = cast; im.receiveShadow = true; im.frustumCulled = false;
+      detail.add(im);
+    });
+  }
   // railing: white pickets you can see through
   const picketTex = canvasTex(64, 64, (g, w, h) => { g.clearRect(0, 0, w, h); g.fillStyle = '#fff'; for (let i = 0; i < 4; i++) g.fillRect(i * 16 + 5, 0, 5, h); g.fillRect(0, h - 5, w, 5); });
   const picketMats = {};
@@ -252,19 +276,27 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   deck.position.set(px, .2, pz); deck.receiveShadow = true; site.add(deck);
   const poolMat = new THREE.MeshStandardMaterial({ color: 0x4fc3e8, roughness: .1, metalness: .1, emissive: 0x0b4a63, emissiveIntensity: .35 });
   const pool = new THREE.Mesh(new THREE.BoxGeometry(16, .5, 34), poolMat); pool.position.set(px + 4, .35, pz - 4); site.add(pool);
+  const coping = new THREE.Mesh(new THREE.BoxGeometry(18.4, .5, 36.4), M('coping', { color: 0xfbfaf6, roughness: .7 })); coping.position.set(px + 4, .3, pz - 4); coping.receiveShadow = true; site.add(coping);
   const lounge = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, .9, 6.5), M('lounge', { color: 0xffffff, roughness: .6 }), 10);
   for (let i = 0; i < 10; i++) { m4.compose(v3.set(px + (i < 5 ? -12 : 20), .85, pz - 22 + (i % 5) * 9), new THREE.Quaternion(), s3); lounge.setMatrixAt(i, m4); }
   lounge.castShadow = true; site.add(lounge);
   const umb = new THREE.Group();
   for (let i = 0; i < 3; i++) {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(.15, .15, 8), M('pole', { color: 0xdddddd }));
-    const top = new THREE.Mesh(new THREE.ConeGeometry(4.5, 2, 8), M('umb', { color: 0xf7f7f3, roughness: .8 }));
+    const top = new THREE.Mesh(new THREE.ConeGeometry(4.5, 2, 8), M('umb', { color: 0x1d2c52, roughness: .85 })); // navy, as on site
     pole.position.set(px - 14, 4, pz - 18 + i * 14); top.position.set(pole.position.x, 8.4, pole.position.z);
-    top.castShadow = true; umb.add(pole, top);
+    const table = new THREE.Mesh(new THREE.CylinderGeometry(2, 2, .2, 16), M('lounge', { color: 0xffffff, roughness: .6 })); table.position.set(pole.position.x, 2.6, pole.position.z);
+    top.castShadow = table.castShadow = true; umb.add(pole, top, table);
   }
   site.add(umb);
-  const ph = new THREE.Mesh(new THREE.BoxGeometry(24, 11, 16), M('stucco2', { color: 0xf7f7f3, roughness: .9 }));
-  ph.position.set(hx, 5.5, hz); ph.castShadow = ph.receiveShadow = true; site.add(ph);
+  const ph = new THREE.Mesh(new THREE.BoxGeometry(24, 9, 16), M('stucco2', { color: 0xf7f7f3, roughness: .9 }));
+  ph.position.set(hx, 4.5, hz); ph.castShadow = ph.receiveShadow = true; site.add(ph);
+  // its hipped roof and the louvered doors that face the pool
+  const phRoof = new THREE.Mesh(new THREE.ConeGeometry(1, 4.6, 4), M('phroof', { color: 0xb5b1a8, roughness: .8 }));
+  phRoof.rotation.y = Math.PI / 4; phRoof.scale.set(27.5 / Math.SQRT2, 1, 19.5 / Math.SQRT2); phRoof.position.set(hx, 11.3, hz); phRoof.castShadow = true;
+  const phWrap = new THREE.Group(); phWrap.add(phRoof); site.add(phWrap);
+  const louverTex = canvasTex(64, 128, (g, w, h) => { g.fillStyle = '#f4f2ec'; g.fillRect(0, 0, w, h); g.fillStyle = '#c9c6bd'; for (let y = 8; y < h - 6; y += 6) g.fillRect(6, y, w - 12, 2); g.strokeStyle = '#d8d5cc'; g.lineWidth = 3; g.strokeRect(1.5, 1.5, w - 3, h - 3); });
+  [-7, 0, 7].forEach(dx => { const d = new THREE.Mesh(new THREE.BoxGeometry(3.4, 7.4, .2), new THREE.MeshStandardMaterial({ map: louverTex, roughness: .8 })); d.position.set(hx + dx, 3.9, hz - 8.05); site.add(d); });
   // neighbors: two-storey to the south, condos up and down the road, Mediterranean red tile across it
   const nbTex = canvasTex(64, 128, (g, w, h) => { g.fillStyle = '#f2f0ea'; g.fillRect(0, 0, w, h); g.fillStyle = '#5e7487'; for (let y = 6; y < h; y += 16) for (let x = 4; x < w; x += 12) g.fillRect(x, y, 7, 8); });
   [[-235, 10, 70, 24, 200, 0xeeebe4], [330, -40, 90, 60, 150, 0xf2f0ea], [-420, 0, 110, 55, 160, 0xefece5], [560, 20, 100, 70, 130, 0xe9e6de]].forEach(([x, z, w, h, d, c]) => {
@@ -339,6 +371,18 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const shrubs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 0), M('shrub', { color: 0x4d7a3c, roughness: 1, flatShading: true }), shrubPts.length);
   shrubPts.forEach(([x, z], i) => { m4.compose(v3.set(x, 1.6, z), new THREE.Quaternion(), new THREE.Vector3(1, .8 + (i % 3) * .15, 1)); shrubs.setMatrixAt(i, m4); });
   shrubs.castShadow = true; site.add(shrubs);
+  // showcase: clipped hedges along the foundation, as on site
+  const hedgeSegs = [];
+  OUTLINE.forEach((p0, i) => {
+    const p1 = OUTLINE[(i + 1) % OUTLINE.length]; const [ax, az] = P(...p0), [bx, bz] = P(...p1);
+    const len = Math.hypot(bx - ax, bz - az); if (len < 12) return;
+    let nx = -(bz - az) / len, nz = (bx - ax) / len;
+    const mid = [(p0[0] + p1[0]) / 2 + nx * 6, (p0[1] + p1[1]) / 2 + nz * 6]; if (inside(mid, OUTLINE)) { nx = -nx; nz = -nz; }
+    hedgeSegs.push([(ax + bx) / 2 + nx * 7.5, (az + bz) / 2 + nz * 7.5, len - 9, -Math.atan2(bz - az, bx - ax)]);
+  });
+  const hedges = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x2f5327, roughness: 1 }), hedgeSegs.length);
+  hedgeSegs.forEach(([x, z, len, yaw], i) => { m4.compose(v3.set(x, 1.6, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)), new THREE.Vector3(len, 3.2, 3.4)); hedges.setMatrixAt(i, m4); });
+  hedges.castShadow = hedges.receiveShadow = true; hedges.visible = false; site.add(hedges);
   // compass marks
   function textSprite(text, bg, fg, w = 12, h = 6) {
     const c = document.createElement('canvas'), g0 = c.getContext('2d');
@@ -474,6 +518,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const unitSpots = {};
   function rebuild() {
     tiles.clear(); labels.clear(); pins.clear();
+    const trims = [], blades = [];
     Object.keys(unitSpots).forEach(k => delete unitSpots[k]);
     const stackSpots = {};
     Object.keys(DROPS).forEach(drop => {
@@ -502,6 +547,14 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
           // showcase with nothing to report: the building as it looks, no status colours
           const natural = style === 'showcase' && viewMode === 'status' && !sel && !setupMode && !stageMode;
           const showG = style === 'showcase';
+          // one instanced box: where it sits on this wall, its size, and a turn about the vertical
+          const inst = (list, along, out, y, sx, sy, sz, yaw) => {
+            dummy.position.set(cx + ux * along + nx * out, base + y, cz + uz * along + nz * out);
+            dummy.rotation.set(0, rot + (yaw || 0), 0); dummy.scale.set(sx, sy, sz); dummy.updateMatrix(); list.push(dummy.matrix.clone());
+          };
+          const hash = (f * 31 + k * 17 + (+drop || 7) * 13) % 97;
+          // only some units have storm shutters (which ones isn't recorded yet, so a steady scatter of about one in four)
+          const hasShut = ((f * 5 + (+stacks[k] || 0) * 3) % 11) < 3;
           if (balcony) {
             put(new THREE.Mesh(box(Math.max(.5, w), .7, 5.5), slabMat), 0, 2.75, .35, true);
             put(new THREE.Mesh(box(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : showG ? (w > 16 ? glass4 : glass2) : glassMat), 0, .25, FLOOR_H / 2);
@@ -510,6 +563,11 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
               // the slab above keeps the top of the opening in shade; the side walls a little too
               const sh = new THREE.Mesh(plane(Math.max(.5, w - 1.3), FLOOR_H * .62), shadeMat); put(sh, 0, .46, FLOOR_H - FLOOR_H * .31 - .35);
               const fl = new THREE.Mesh(plane(Math.max(.5, w - 1.3), 3.4), sideShade); fl.rotation.x = -Math.PI / 2; put(fl, 0, 1.9, .72); fl.rotation.set(-Math.PI / 2, 0, -rot);
+            }
+            if (showG && hasShut && w > 6) {
+              // accordion storm shutters at the balcony edge: stacked at one side, or drawn part of the way across
+              const cover = [.1, .34, .1, .55][hash % 4], from = hash % 2 ? -1 : 1, nB = Math.round(cover * (w - 1.6) / .36);
+              for (let b = 0; b < nB; b++) inst(blades, from * ((w - 1.6) / 2 - .2 - b * .36), 4.75, FLOOR_H / 2 + .25, .46, FLOOR_H - 1.3, .05, b % 2 ? .62 : -.62);
             }
             put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), -w / 2 + .3, 2.75, 2.45, true);
             put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), w / 2 - .3, 2.75, 2.45, true);
@@ -520,7 +578,19 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
             const cols = w > 14 ? 2 : 1, cw = Math.min(5.5, (w - 2) / cols - 1.2);
             for (let c = 0; c < cols; c++) {
               const along = cols === 1 ? 0 : (c === 0 ? -w / 4 : w / 4);
-              put(new THREE.Mesh(box(Math.max(.8, cw), FLOOR_H - 4.6, .3), style === 'night' && ((f + c + +drop) % 3) ? litMat : showG ? (cw > 4 ? glass2 : glass1) : glassMat), along, .45, FLOOR_H / 2 + .3);
+              const wh = FLOOR_H - 4.6, hw = (hash + c * 5) % 10;
+              if (showG && natural && f === FLOORS && cw > 2.5) {
+                // top floor: each window sits in a boxed bay that stands out from the wall, with a wider window in it
+                inst(trims, along, 1.1, FLOOR_H / 2 + .25, cw + 3.4, FLOOR_H - 2.7, 2.2);
+                put(new THREE.Mesh(box(cw + 2, wh - .9, .16), winTop), along, 2.2, FLOOR_H / 2 + .35);
+                continue;
+              }
+              put(new THREE.Mesh(box(Math.max(.8, cw), wh, .3), style === 'night' && ((f + c + +drop) % 3) ? litMat : showG ? (cw > 2.5 ? (hw < 6 ? winShut : winDark) : glass1) : glassMat), along, .45, FLOOR_H / 2 + .3);
+              if (showG && cw > 2.5) {
+                // raised white surround, and on most windows the folded accordion shutters at each side
+                inst(trims, along, .27, FLOOR_H / 2 + .3, cw + 1.2, wh + 1.2, .54);
+                if (hasShut) [-1, 1].forEach(sd => { for (let b = 0; b < 4; b++) inst(blades, along + sd * (cw / 2 + .8 + b * .15), .6, FLOOR_H / 2 + .3, .5, wh + .7, .06, b % 2 ? 1.15 : -1.15); });
+              }
             }
           }
           // photo pins: one marker per photo, spread across the unit
@@ -554,6 +624,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     roofStuff.visible = cutFloor >= FLOORS;
     clip.constant = cutFloor >= FLOORS ? 1000 : cutFloor * FLOOR_H - .05;
     buildRigs();
+    setDetail(style === 'showcase' ? trims : [], style === 'showcase' ? blades : []);
   }
 
   // ---------- swing stages ----------
@@ -629,7 +700,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     sky.visible = level >= 1 && style !== 'clean' && style !== 'showcase';
     sky2.visible = style === 'showcase';
     fronds.count = level === 0 ? palmSpots.length * 5 : palmSpots.length * 8;
-    shrubs.visible = level >= 1;
+    shrubs.visible = level >= 1 && style !== 'showcase';
     lounge.visible = umb.visible = level >= 1;
     scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
     resize();
@@ -665,6 +736,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     [slabMat, railMat, glassMat, litMat].forEach(envDim);
     [wallMat, road.material, pave].forEach(m => { m.needsUpdate = true; });
     labels.visible = marks.visible = windGroup.visible = !show;
+    detail.visible = hedges.visible = show; shrubs.visible = !show;
     foot.visible = show;
     fronds2.visible = show; fronds.visible = !show;
     shrubs.material.flatShading = !show; shrubs.material.color.set(show ? 0x365f2c : 0x4d7a3c); shrubs.material.needsUpdate = true;

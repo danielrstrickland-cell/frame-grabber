@@ -82,6 +82,10 @@ Read this first and open only the files the task touches.
   painted-in shading under balcony slabs and around the footprint (`shadeMat`, `foot`), feathered palms (`fronds2`), slow auto-turn, labels
   hidden, natural facade when the view is Status. A screen-space AO pass (GTAO) was tried and removed: no visible shading at this scale.
   `window.__bld.lookFrom(pos, target)` places the camera for stills.
+  From the job photos (fg-29, showcase only): four-lite windows in dark bronze frames (`winDark`), white plantation shutters behind most (`winShut`),
+  raised white surrounds, boxed bays with wider windows on the top floor (`winTop`), accordion storm shutters on about one unit in four
+  (`hasShut`; real per-unit data not recorded yet; D R removes shutters where needed and installs none), clipped hedges. Surrounds, bays and
+  shutter blades are two InstancedMeshes built in `rebuild()` (`inst`, `setDetail`). All styles: hipped pool house roof, louvered doors, navy umbrellas.
 - `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
   walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
 - `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.
