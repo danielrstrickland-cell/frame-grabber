@@ -37,6 +37,10 @@ Read this first and open only the files the task touches.
 - `Soft` — FFmpeg inside the app (`com.moizhassan.ffmpeg:ffmpeg-kit-16kb`, package `com.arthenica.ffmpegkit`, FFmpeg 6.0, arm64 only):
   `copy()` (software decode → h264_mediacodec, then libopenh264, then mpeg4), `frame()` (one JPEG, exact or key frame).
   The fallback for playback copies (`Clips.proxy`), frame grabs (`Bridge.grab`), tag frames (`Media.frameAt`) and clip cuts (`Clips.export`).
+- `PrepService` — foreground service (specialUse) + wake lock so copies keep going with the screen off. Runs the "Prepare all
+  videos" queue (`prepStart/prepStop/prepStatus`; probes each video, copies only HDR / Dolby Vision ones, stops under 1.5 GB free)
+  and is held open while the editor makes a single copy. A video opened while the queue runs jumps to the front (`join`).
+  Copies are written as `proxy/<id>_<mode>.part.mp4` and renamed when complete; `status().files` lets the page find them again.
 - `NativeVideo` — Media3 ExoPlayer into a TextureView under the transparent WebView, placed over the editor
   stage by JS (`nvRect`). DV profile keys stripped for non-DV decoders; mode hw/sw (software decoders first).
 - `Speech` — Vosk offline transcription (model downloaded at runtime) and spoken-unit parsing.
@@ -60,6 +64,7 @@ Read this first and open only the files the task touches.
 - `js/editor.js` — the video/photo editor: overlay drawing, timed markups, timeline, clips, grabs, notes.
   Copies: `copySharp` (mode s1080: 1080p 30 fps, default), `copy720` (quick), `copy` (1080p every frame); `settings.copyQuality`
   quick/sharp/full picks which comes first. On this tablet a 2:46 1080p60 iPhone video took 8 min as a 720p copy (fg-22).
+  Zoom: `Z` (pinch, wheel, drag with the arrow tool; CSS transform on the video and overlay; off in phone-player mode).
   `openVideo` → `startVideo` (probe) → `tryPlayers()`: web, phone player hw/sw, copies 1080/720/Media3, in an
   order by file kind; first frame = success, remembered in `settings.playback`. In phone-player mode the <video>
   element's properties are overridden (`NV_PROPS`) and events re-fired, so the rest of the editor is unchanged.

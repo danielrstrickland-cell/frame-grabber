@@ -27,6 +27,69 @@ export function createEditor(ui, onNote) {
   const snap = () => { E.undo.push(JSON.stringify(anns())); if (E.undo.length > 80) E.undo.shift(); E.redo = []; };
   const restore = (json) => { const arr = JSON.parse(json); if (E.mode === 'photo' && E.shot) E.shot.anns = arr; else if (E.video) E.video.anns = arr; };
 
+  // ----- zoom: pinch with two fingers, the mouse wheel or the trackpad; with the arrow tool, drag to move around -----
+  const Z = { k: 1, x: 0, y: 0, q: 1 };
+  const zb = $('ed-zoom');
+  let zT = 0, pinch = null, pan = null;
+  const pts = new Map();
+  const zMax = () => E.nvOn ? 1 : 8; // the phone's player draws under the page, so it stays at fit
+  const wantQ = r => Math.max(1, Math.min(3, Z.k, 4096 / (Math.max(r.w, r.h) * Math.min(2, window.devicePixelRatio || 1))));
+  function setTransform() {
+    const r = contentRect();
+    vid.style.transformOrigin = ov.style.transformOrigin = '0 0';
+    vid.style.transform = Z.k === 1 ? '' : `translate(${Z.x}px,${Z.y}px) scale(${Z.k})`;
+    ov.style.transform = Z.k === 1 ? '' : `translate(${Z.x + (Z.k - 1) * r.x}px,${Z.y + (Z.k - 1) * r.y}px) scale(${Z.k})`;
+    zb.hidden = Z.k === 1;
+    if (Z.k > 1) zb.textContent = (Math.round(Z.k * 10) / 10) + '× · Fit';
+  }
+  function applyZoom() {
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    Z.k = Math.max(1, Math.min(zMax(), Z.k));
+    if (Z.k <= 1.001) { Z.k = 1; Z.x = Z.y = 0; }
+    Z.x = Math.min(0, Math.max(sw - Z.k * sw, Z.x)); Z.y = Math.min(0, Math.max(sh - Z.k * sh, Z.y));
+    setTransform();
+    // redraw the markups (and a photo) sharper once the fingers stop
+    clearTimeout(zT); zT = setTimeout(() => { if (Math.abs(wantQ(contentRect()) - Z.q) > .15) layout(); }, 180);
+  }
+  function zoomAt(cx, cy, k) {
+    const px = (cx - Z.x) / Z.k, py = (cy - Z.y) / Z.k;
+    Z.k = Math.max(1, Math.min(zMax(), k));
+    Z.x = cx - Z.k * px; Z.y = cy - Z.k * py;
+    applyZoom();
+  }
+  function resetZoom() { Z.k = 1; Z.x = Z.y = 0; applyZoom(); }
+  zb.addEventListener('click', resetZoom);
+  stage.addEventListener('wheel', e => {
+    if (!E.video && !E.shot) return;
+    e.preventDefault();
+    const sr = stage.getBoundingClientRect();
+    zoomAt(e.clientX - sr.left, e.clientY - sr.top, Z.k * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .0015)));
+  }, { passive: false });
+  ov.addEventListener('pointerdown', e => {
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size !== 2) return;
+    // a second finger: this is a pinch, not a drawing
+    E.drag = null; pan = null;
+    const [a, b] = [...pts.values()], sr = stage.getBoundingClientRect();
+    pinch = { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, k: Z.k, px: ((a[0] + b[0]) / 2 - sr.left - Z.x) / Z.k, py: ((a[1] + b[1]) / 2 - sr.top - Z.y) / Z.k };
+    draw();
+  });
+  ov.addEventListener('pointermove', e => {
+    if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && pts.size >= 2) {
+      const [a, b] = [...pts.values()], sr = stage.getBoundingClientRect();
+      Z.k = Math.max(1, Math.min(zMax(), pinch.k * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.d));
+      Z.x = (a[0] + b[0]) / 2 - sr.left - Z.k * pinch.px; Z.y = (a[1] + b[1]) / 2 - sr.top - Z.k * pinch.py;
+      applyZoom();
+    } else if (pan && pan.id === e.pointerId) {
+      Z.x = pan.zx + e.clientX - pan.x; Z.y = pan.zy + e.clientY - pan.y;
+      applyZoom();
+    }
+  });
+  const zEnd = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; if (pan && pan.id === e.pointerId) pan = null; };
+  ov.addEventListener('pointerup', zEnd);
+  ov.addEventListener('pointercancel', zEnd);
+
   // ----- layout: keep the overlay exactly over the shown picture -----
   function contentRect() {
     const sw = stage.clientWidth, sh = stage.clientHeight;
@@ -39,7 +102,9 @@ export function createEditor(ui, onNote) {
   function layout() {
     const r = contentRect(), dpr = Math.min(2, window.devicePixelRatio || 1);
     Object.assign(ov.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
-    ov.width = Math.max(1, Math.round(r.w * dpr)); ov.height = Math.max(1, Math.round(r.h * dpr));
+    Z.q = wantQ(r); // more pixels when zoomed in, so markups and photos stay sharp
+    ov.width = Math.max(1, Math.round(r.w * dpr * Z.q)); ov.height = Math.max(1, Math.round(r.h * dpr * Z.q));
+    setTransform();
     draw();
     placeNative();
   }
@@ -77,6 +142,7 @@ export function createEditor(ui, onNote) {
   ov.addEventListener('pointerdown', e => {
     if (!E.video && !E.shot) return;
     ov.setPointerCapture(e.pointerId);
+    if (pts.size > 1) return; // pinching
     if (E.mode === 'video' && !vid.paused) vid.pause();
     const [x, y] = pos(e);
     const list = visible();
@@ -88,7 +154,9 @@ export function createEditor(ui, onNote) {
         }
         if (hitAnn(a, x, y)) { snap(); E.sel = a.id; E.drag = { move: 'all', a, x, y }; refresh(); return; }
       }
-      E.sel = null; refresh(); return;
+      E.sel = null;
+      if (Z.k > 1) pan = { id: e.pointerId, x: e.clientX, y: e.clientY, zx: Z.x, zy: Z.y }; // nothing under the finger: move the picture
+      refresh(); return;
     }
     const base = { id: uid('a'), type: E.tool, color: E.color, size: E.size, x0: x, y0: y, x1: x, y1: y };
     if (E.mode === 'video') { base.t0 = +vid.currentTime.toFixed(3); base.t1 = Math.min(vid.duration || 1e9, base.t0 + 4); }
@@ -217,6 +285,8 @@ export function createEditor(ui, onNote) {
     const want = { quick: 'copy720', sharp: 'copySharp', full: 'copy' }[S.settings.copyQuality] || 'copySharp';
     const copies = [want].concat(['copySharp', 'copy720', 'copy'].filter(k => k !== want));
     const base = v.needsCopy || !v.vcodec || v.vcodec === 'unknown' ? ['phone', 'phoneSw', copies[0], copies[1], 'phoneCopy', copies[2], 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', copies[0], copies[1], 'phoneCopy', copies[2], 'copyM3'];
+    // a copy at the quality asked for is already there (made by "Prepare all videos"): straight to it
+    if ((v.proxies || {})[PLAYERS[want].copy]) return [want].concat(base.filter(k => k !== want));
     let won = (S.settings.playback || {})[kindOf(v)];
     if (won === 'copy720' || won === 'copySharp' || won === 'copy') won = want; // a copy is what works: make it at the quality asked for
     return won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
@@ -278,7 +348,7 @@ export function createEditor(ui, onNote) {
     logEvent('player', t.v.name + ' played with the ' + P.label + (t.errs.length ? ' after: ' + t.errs.join(' | ') : ''));
     save();
   }
-  onNative('proxy', p => { if (E.try && PLAYERS[E.try.key].copy && E.mode === 'video') showMsg(`Trying ${E.try.i + 1} of ${E.try.list.length}: making a ${PLAYERS[E.try.key].label}… ${p.pct}%` + (E.try.why || '')); });
+  onNative('proxy', p => { if (E.try && PLAYERS[E.try.key].copy && E.mode === 'video' && E.video && (!p.id || String(p.id).indexOf(E.video.id + '_') === 0)) showMsg(`Trying ${E.try.i + 1} of ${E.try.list.length}: making a ${PLAYERS[E.try.key].label}… ${p.pct}%` + (E.try.why || '')); });
 
   // web player
   vid.poster = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -330,6 +400,7 @@ export function createEditor(ui, onNote) {
     vid.load = () => {};
     vid.style.visibility = 'hidden';
     stage.classList.add('native');
+    resetZoom();
     E.nvOn = v.id;
     N.nvOpen(v.id, src || v.uri, mode);
     placeNative();
@@ -495,6 +566,7 @@ export function createEditor(ui, onNote) {
     E.video = S.videos[shot.videoId] || E.video;
     try { E.img = await loadImage(fileUrl(shot.raw)); } catch (e) { ui.toast('Photo file is missing'); return; }
     vid.pause();
+    resetZoom();
     ui.showView('editor');
     $('ed-note').value = shot.note || '';
     aiLine(shot);
@@ -580,6 +652,7 @@ export function createEditor(ui, onNote) {
   function openVideo(v, atTime) {
     E.mode = 'video'; E.shot = null; E.img = null; E.sel = null; E.undo = []; E.redo = []; E.clipIn = E.clipOut = null;
     if (!E.video || E.video.id !== v.id) {
+      resetZoom();
       E.video = v;
       $('ed-msg').hidden = true;
       startVideo(v);

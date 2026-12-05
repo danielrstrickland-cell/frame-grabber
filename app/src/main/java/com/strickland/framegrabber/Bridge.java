@@ -667,28 +667,59 @@ public class Bridge {
 
     /** Playback copy of a video; reuses one already made. Answers {rel}. */
     /** Callbacks waiting on a playback copy that's already being made, so reopening a video doesn't start a second one. */
-    private final java.util.Map<String, java.util.List<String>> proxyWaiting = new java.util.HashMap<>();
+    private static final java.util.Map<String, java.util.List<String>> proxyWaiting = new java.util.HashMap<>();
 
     @JavascriptInterface public void makeProxy(String cb, String uri, String id, String mode) {
         final String sid = safe(id) + "_" + safe(mode == null || mode.isEmpty() ? "1080" : mode);
-        final File out = new File(files(), "proxy/" + sid + ".mp4");
+        final File out = new File(files(), "proxy/" + sid + ".mp4"), work = new File(files(), "proxy/" + sid + ".part.mp4");
         final String okJson = "{\"rel\":\"proxy/" + sid + ".mp4\"}";
         act.runOnUiThread(() -> {
             if (out.isFile() && out.length() > 20000 && !proxyWaiting.containsKey(sid)) { act.reply(cb, true, okJson); return; } // smaller = an empty copy from a failed try
+            // the "prepare all" queue is on this very video: hear from it instead of starting a second copy
+            if (PrepService.join(sid, id, uri, mode == null || mode.isEmpty() ? "1080" : mode, (ok, payload) -> act.reply(cb, ok, payload))) return;
             java.util.List<String> w = proxyWaiting.get(sid);
             if (w != null) { w.add(cb); return; }
             w = new java.util.ArrayList<>();
             w.add(cb);
             proxyWaiting.put(sid, w);
             out.delete();
-            Clips.proxy(act, Uri.parse(uri), out, mode, new Clips.Done() {
+            work.delete();
+            PrepService.hold(act); // keeps going with the screen off or the app in the background
+            Clips.proxy(act.getApplicationContext(), Uri.parse(uri), work, mode, new Clips.Done() {
                 @Override public void ok(File f) {
+                    PrepService.release();
+                    boolean moved = work.isFile() && work.length() > 20000 && work.renameTo(out);
                     String j = "{\"rel\":\"proxy/" + sid + ".mp4\",\"how\":" + JSONObject.quote(Soft.last) + "}";
-                    for (String c : proxyWaiting.remove(sid)) act.reply(c, true, j);
+                    for (String c : proxyWaiting.remove(sid)) act.reply(c, moved, moved ? j : "\"the copy came out empty\"");
                 }
-                @Override public void fail(String msg) { out.delete(); for (String c : proxyWaiting.remove(sid)) act.reply(c, false, JSONObject.quote(msg)); }
+                @Override public void fail(String msg) { PrepService.release(); work.delete(); for (String c : proxyWaiting.remove(sid)) act.reply(c, false, JSONObject.quote(msg)); }
                 @Override public void progress(int pct) { act.event("proxy", "{\"id\":" + JSONObject.quote(sid) + ",\"pct\":" + pct + "}"); }
             });
+        });
+    }
+
+    /** True while a copy asked for from the editor is being made. */
+    static boolean busy(String sid) { synchronized (proxyWaiting) { return proxyWaiting.containsKey(sid); } }
+
+    // ---------- prepare all videos (runs in the background, screen off is fine) ----------
+    @JavascriptInterface public void prepStart(String cb, String jobsJson) {
+        act.runOnUiThread(() -> {
+            try { PrepService.start(act, new JSONArray(jobsJson)); act.reply(cb, true, PrepService.status(act).toString()); }
+            catch (Exception e) { act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage()))); }
+        });
+    }
+
+    @JavascriptInterface public void prepStop(String cb) { bg(io, cb, () -> { PrepService.stop(); return PrepService.status(act); }); }
+
+    @JavascriptInterface public void prepStatus(String cb) { bg(io, cb, () -> PrepService.status(act)); }
+
+    /** Deletes every playback copy (the originals are never touched). Returns the bytes freed. */
+    @JavascriptInterface public void clearProxies(String cb) {
+        bg(io, cb, () -> {
+            long freed = 0;
+            File[] fs = new File(files(), "proxy").listFiles();
+            if (fs != null) for (File f : fs) { long n = f.length(); if (f.delete()) freed += n; }
+            return freed;
         });
     }
 

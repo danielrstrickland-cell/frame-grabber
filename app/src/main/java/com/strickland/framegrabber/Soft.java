@@ -32,6 +32,9 @@ final class Soft {
     /** How the last copy was made, for the troubleshooting log. */
     static volatile String last = "";
 
+    /** Stops the job that is running (its copy is thrown away). */
+    static void cancel() { try { FFmpegKit.cancel(); } catch (Throwable ignored) {} }
+
     private static String input(Context ctx, Uri uri) {
         if ("file".equals(uri.getScheme())) return uri.getPath();
         return FFmpegKitConfig.getSafParameterForRead(ctx, uri);
@@ -95,7 +98,7 @@ final class Soft {
      */
     static void copy(Context ctx, Uri uri, File out, Transcode.Progress p, int maxShort, int fpsCap, long durMs, long ssMs, long lenMs, double srcFps) throws Exception {
         // sharp enough that a paused frame holds up on the tablet's screen
-        String rate = maxShort <= 720 ? "5M" : maxShort <= 1080 ? (fpsCap > 0 && fpsCap < 60 ? "12M" : "18M") : "30M";
+        String rate = maxShort <= 720 ? "5M" : maxShort <= 1080 ? (fpsCap > 0 && fpsCap < 60 ? "8M" : "16M") : "30M";
         // 60 fps iPhone video carries every other frame as one nothing else depends on: for a 30 fps copy the
         // decoder can skip those outright, which is close to half the work
         final boolean half = fpsCap > 0 && fpsCap <= 30 && srcFps >= 50;

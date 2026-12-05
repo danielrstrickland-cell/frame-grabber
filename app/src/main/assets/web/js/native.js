@@ -86,6 +86,10 @@ export const N = {
   scaleCards: print => call('scaleCards', !!print),
   findScale: rel => call('findScale', rel),
   inspect: rel => call('inspect', rel),
+  prepStart: jobs => call('prepStart', JSON.stringify(jobs)),
+  prepStop: () => call('prepStop'),
+  prepStatus: () => call('prepStatus'),
+  clearProxies: () => call('clearProxies'),
   driveTake: (email, root, folders, prefix) => call('driveTake', email || '', root, JSON.stringify(folders), prefix),
   driveTrash: (email, root, folders, prefix) => call('driveTrash', email || '', root, JSON.stringify(folders), prefix),
   deleteDoc: uri => call('deleteDoc', uri),
@@ -103,6 +107,7 @@ const mockQueue = { waiting: 0, failed: 0, wifi: 0, done: 0 };
 
 // ---------- browser mock ----------
 const mockFiles = {};
+const mockPrep = { running: false, total: 0, made: 0, skipped: 0, failed: 0, left: 0, name: '', pct: 0, note: '', results: {}, files: [], used: 0, free: 64e9 };
 const done = (id, v, ms = 60) => setTimeout(() => window.__nativeCb(id, true, v), ms);
 const mock = {
   pickFolder(id) { done(id, 'mock://tree/DCIM-Camera'); },
@@ -147,6 +152,21 @@ const mock = {
   downloadSpeech(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('speech', { pct: p }), 200 * (i + 1))); setTimeout(() => { mockSpeech = true; window.__nativeCb(id, true, true); }, 900); },
   transcribe(id, uri, s, e) { done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
   scaleCards(id) { done(id, 'pdf/DR_scale_cards.pdf'); },
+  prepStart(id, json) {
+    const jobs = JSON.parse(json), P = mockPrep; Object.assign(P, { running: true, total: jobs.length, made: 0, skipped: 0, failed: 0, left: jobs.length, note: '', results: {}, files: P.files || [] });
+    jobs.forEach((j, i) => setTimeout(() => {
+      if (!P.running) return;
+      if (i % 3 === 2) { P.skipped++; P.results[j.id] = { mode: j.mode, skip: 'plays as it is', probe: { vcodec: 'video/avc', hdr: false, needsCopy: false } }; }
+      else { P.made++; P.results[j.id] = { mode: j.mode, rel: 'demo.mp4', how: 'mock' }; P.used += 4e7; }
+      P.left--; P.name = j.name; P.pct = 50;
+      if (!P.left) { P.running = false; P.note = `Videos are ready · ${P.made} copied, ${P.skipped} didn't need one`; }
+      window.__nativeEvent('prep', JSON.parse(JSON.stringify(P)));
+    }, 250 * (i + 1)));
+    done(id, JSON.parse(JSON.stringify(P)));
+  },
+  prepStop(id) { mockPrep.running = false; mockPrep.note = 'Stopped'; done(id, JSON.parse(JSON.stringify(mockPrep))); },
+  prepStatus(id) { done(id, JSON.parse(JSON.stringify(mockPrep))); },
+  clearProxies(id) { const n = mockPrep.used; mockPrep.used = 0; done(id, n); },
   inspect(id) { done(id, { size: 0, boxes: [], tracks: [] }); },
   findScale(id) { done(id, window.__mockScale || { codes: [] }, 100); },
   driveTake(id) { const a = window.__mockAnswers || []; window.__mockAnswers = []; done(id, a, 100); },

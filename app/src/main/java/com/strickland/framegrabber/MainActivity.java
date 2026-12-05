@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        PrepService.ui = this;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
             server = new LocalServer(this, UUID.randomUUID().toString().replace("-", ""));
@@ -137,6 +138,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (PrepService.ui == this) PrepService.ui = null;
         if (nativeVideo != null) nativeVideo.close();
         if (bridge != null) bridge.shutdown();
         if (server != null) server.shutdown();

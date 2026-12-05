@@ -688,10 +688,57 @@ function fillList() {
   ];
 }
 const codesReady = () => !!((S.field && S.field.items && S.field.items.length) || (S.settings.codes && S.settings.codes.length));
+// ----- prepare all videos: playback copies made in the background (a service keeps going with the screen off) -----
+let prep = null, delArmed = false;
+const copyMode = () => ({ quick: '720', sharp: 's1080', full: '1080' }[S.settings.copyQuality] || 's1080');
+const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round((b || 0) / 1e6) + ' MB';
+const prepTodo = () => { const m = copyMode(); return Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && !v.noCopy && !(v.proxies || {})[m]); };
+function prepHtml() {
+  const st = prep || {}, todo = prepTodo(), m = copyMode();
+  if (st.running) {
+    const at = (st.total || 0) - (st.left || 0);
+    return `<p><b>Working: ${at} of ${st.total}</b>${st.name ? ' · ' + esc(st.name) : ''}${st.pct ? ' · ' + st.pct + '%' : ''}</p>
+      <div class="meter"><i style="width:${st.total ? Math.round(100 * (at - 1 + (st.pct || 0) / 100) / st.total) : 0}%"></i></div>
+      <p class="muted small">${st.made || 0} copied · ${st.skipped || 0} didn't need one${st.failed ? ' · ' + st.failed + ' failed' : ''}. It keeps going with the screen off or while you use other apps. Leave the tablet on the charger. Opening a video moves it to the front of the line.</p>
+      <div class="row wrap"><button id="s-prepstop">Stop</button></div>`;
+  }
+  const mins = todo.reduce((a, v) => a + (v.duration || 0), 0) / 60000, mbps = { '720': 5, s1080: 8, '1080': 16 }[m];
+  return `<p class="muted small">iPhone HDR videos need a playback copy, and making one takes a few minutes per video. This makes them all in one go, in the background: you can turn the screen off or use other apps. Videos that already play are skipped. Best left overnight on the charger.</p>
+    <p class="small">${todo.length ? `<b>${todo.length} video${todo.length > 1 ? 's' : ''}</b> to check${mins ? ` (${Math.round(mins)} min of video)` : ''}. Room needed: up to about ${gb(mins * mbps * 7.5e6)}` : 'Every video is ready.'}${st.free != null ? ` · ${gb(st.free)} free on the tablet` : ''}${st.used ? ` · copies use ${gb(st.used)}` : ''}</p>
+    ${st.note ? `<p class="small"><b>Last run:</b> ${esc(st.note)}</p>` : ''}
+    <div class="row wrap">${todo.length ? `<button class="go" id="s-prep">Prepare ${todo.length} video${todo.length > 1 ? 's' : ''}</button>` : ''}
+    ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
+}
+function paintPrep() { const el = $('prep-card'); if (el) el.innerHTML = prepHtml(); }
+function applyPrep(st) {
+  if (!st) return;
+  prep = st; let ch = false;
+  // copies on the tablet, by file name: finds them again even if the app was closed while they were made
+  const have = new Set(st.files || []);
+  if (st.files) Object.values(S.videos).forEach(v => ['720', 's1080', '1080'].forEach(m => {
+    const rel = 'proxy/' + v.id + '_' + m + '.mp4';
+    if (have.has(v.id + '_' + m + '.mp4') && (v.proxies || {})[m] !== rel) { v.proxies = v.proxies || {}; v.proxies[m] = rel; if (!v.proxy) v.proxy = rel; ch = true; }
+  }));
+  Object.entries(st.results || {}).forEach(([id, r]) => {
+    const v = S.videos[id]; if (!v) return;
+    if (r.probe) ['vcodec', 'hdr', 'needsCopy', 'fps'].forEach(k => { if (r.probe[k] != null && v[k] == null) { v[k] = r.probe[k]; ch = true; } });
+    if (r.rel && (v.proxies || {})[r.mode] !== r.rel) { v.proxies = v.proxies || {}; v.proxies[r.mode] = r.rel; v.proxy = r.rel; delete v.copyErr; ch = true; if (r.how) logEvent('prep', v.name + ': ' + r.how); }
+    if (r.skip === 'plays as it is' && !v.noCopy) { v.noCopy = true; ch = true; }
+    if (r.err && v.copyErr !== r.err) { v.copyErr = r.err; ch = true; logEvent('prep', v.name + ' failed: ' + r.err); }
+  });
+  if (ch) save();
+  paintPrep();
+}
+const prepPoll = () => N.prepStatus().then(applyPrep).catch(() => {});
+onNative('prep', applyPrep);
+setTimeout(prepPoll, 1200);
+
 function sec(id, title, sub, body) {
   return `<details class="sec" data-sec="${id}"${openSecs.has(id) ? ' open' : ''}><summary>${title}${sub ? `<small>${sub}</small>` : ''}</summary><div class="sec-body">${body}</div></details>`;
 }
+let prepAt = 0;
 function renderSettings() {
+  if (Date.now() - prepAt > 3000) { prepAt = Date.now(); prepPoll(); }
   setTimeout(uploadPill, 0);
   const st = S.settings, tog = (k, on2, attr = 'data-stamp') => `<button class="tog${on2 ? ' on' : ''}" ${attr}="${k}" aria-label="${k}"></button>`;
   const corners = { tl: 'Top left', tr: 'Top right', bl: 'Bottom left', br: 'Bottom right' };
@@ -744,6 +791,7 @@ function renderSettings() {
     <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="card"><h3>Playback copy quality</h3><p class="muted small">iPhone HDR videos can't be decoded by this tablet's chip, so the app makes a copy to play. Sharper copies take longer to make; each video is only copied once. Grab photo always uses the original at full size, whatever you pick here.</p>
     <div class="row wrap">${[['quick', 'Quick · 720p'], ['sharp', 'Sharp · 1080p'], ['full', 'Full · 1080p, every frame (slowest)']].map(([k, l]) => `<button data-copyq="${k}" class="${(st.copyQuality || 'sharp') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="card"><h3>Prepare all videos</h3><div id="prep-card">${prepHtml()}</div></div>
     <div class="card"><h3>Video players</h3><p class="muted small">Each video tries several ways to play: the web player, the phone's own player (hardware, then software decoder), and playback copies. The way that works is remembered for that kind of file.</p>
     ${Object.keys(st.playback || {}).length ? `<ul class="small">${Object.entries(st.playback).map(([k, w]) => `<li>${esc(k.replace('video/', '').toUpperCase())}: ${esc({ web: 'web player', phone: "phone's player", phoneSw: "phone's player, software", copy: 'full 1080p copy', copySharp: 'sharp 1080p copy', copy720: 'quick 720p copy', copyM3: 'copy, second way', phoneCopy: "copy in the phone's player" }[w] || w)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing learned yet.</p>'}
     <button id="s-players">Forget and try them all again</button></div>
@@ -859,6 +907,18 @@ $('settings').addEventListener('click', async e => {
     } catch (x) { ui.toast('Could not make it: ' + x.message); }
   }
   if (b.dataset.copyq) { S.settings.copyQuality = b.dataset.copyq; save(); renderSettings(); ui.toast('Videos opened from now on get a ' + b.textContent.split(' · ')[0].toLowerCase() + ' copy'); return; }
+  if (b.id === 's-prep') {
+    const m = copyMode(), jobs = prepTodo().map(v => ({ id: v.id, uri: v.uri, name: v.name, mode: m }));
+    try { applyPrep(await N.prepStart(jobs)); ui.toast('Started. You can turn the screen off: it keeps going'); } catch (x) { ui.toast('Could not start: ' + x.message); }
+    return;
+  }
+  if (b.id === 's-prepstop') { try { applyPrep(await N.prepStop()); } catch (x) {} setTimeout(prepPoll, 1500); return; }
+  if (b.id === 's-prepdel') {
+    if (!delArmed) { delArmed = true; paintPrep(); setTimeout(() => { delArmed = false; paintPrep(); }, 4000); return; }
+    delArmed = false;
+    try { const n = await N.clearProxies(); Object.values(S.videos).forEach(v => { delete v.proxies; delete v.proxy; }); save(); ui.toast('Deleted the copies: ' + gb(n) + ' freed'); } catch (x) { ui.toast('Could not delete: ' + x.message); }
+    prepPoll(); return;
+  }
   if (b.id === 's-players') { S.settings.playback = {}; Object.values(S.videos).forEach(v => { delete v.proxies; }); save(); renderSettings(); ui.toast('Players reset: the next video tries them all'); }
   if (b.id === 's-qr') $('b-qr').click();
   if (b.dataset.zip) { S.settings.zipMode = b.dataset.zip; save(); renderSettings(); }
@@ -979,7 +1039,7 @@ async function aiPoll(loud) {
   if (view === 'settings') renderSettings();
 }
 setInterval(() => aiPoll(false), 90e3);
-onNative('resume', () => { if (S.settings.sources.length) rescan(true); syncNow(false); aiPoll(false); fetchWind(); if (building) building.sunNow(); });
+onNative('resume', () => { prepPoll(); if (S.settings.sources.length) rescan(true); syncNow(false); aiPoll(false); fetchWind(); if (building) building.sunNow(); });
 onNative('pause', () => save(true));
 stats();
 ui.showView('building');
