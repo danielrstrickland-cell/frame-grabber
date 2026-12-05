@@ -31,7 +31,8 @@ Read this first and open only the files the task touches.
 - `Transcode` — own MediaExtractor → MediaCodec decoder → OpenGL → H.264 encoder → MediaMuxer
   (AAC copied). Used for iPhone HDR/Dolby Vision files the WebView can't play.
 - `Speech` — Vosk offline transcription (model downloaded at runtime) and spoken-unit parsing.
-- `Pdfs` — per-unit report and the QR card sheet (PdfDocument).
+- `Pdfs` — per-unit report (with optional 3D cover image) and the QR card sheet (PdfDocument).
+- `AsBuilt` — as-built repair report and elevation drawings (11x17 at 1/8" or letter fit).
 - `Drive`, `UploadQueue`, `UploadService` — Drive REST with resumable uploads, a persistent queue
   and a foreground upload service.
 - `Saf` — Storage Access Framework helpers (folder trees, find-or-create, write).
@@ -48,10 +49,26 @@ Read this first and open only the files the task touches.
 - `js/editor.js` — the video/photo editor: overlay drawing, timed markups, timeline, clips, grabs, notes.
   `openVideo` → `startVideo` (probe; HDR/HEVC goes straight to `fallback()` = make the playback copy).
 - `js/render.js` — markup drawing, stamp, DR watermark, final photo render.
-- `js/building.js` — three.js model of the building: floor-plan outline, drop segments, unit tiles, labels.
+- `js/plan.js` — floor-plan geometry: outline, drop segments (`DROPS`), `dropWall()` (feet; +x north, +z east).
+- `js/building.js` — three.js site and building: styles (realistic/clean/night), auto quality tiers, live sun
+  (`sunDir`), ocean/beach/road/palms/pool/neighbors, unit tiles per drop, view modes (status/repairs/heat/pins),
+  swing stage rigs, wind arrow, cutaway, replay, fly-to, `snapshot()` for report covers.
+- `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
+  walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
+- `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.
+- `js/outputs.js` — as-built PDF, quantities CSV, elevation data (mirrored to read as seen from outside).
+- `js/sync.js` — field app sync: reads newest "La Palma sync*.json" from Drive `App sync` (or its backup file in a
+  tablet folder); writes "Frame Grabber repairs.json" back (text/plain) when switched on.
 - `js/native.js` — bridge wrapper and the browser mock.
+
+## Field app (claude.ai artifact Y8aZqr7b2TXtjPRnFEmXU2)
+- Its repairs: `{drop (field drop id), num, sub, stack, floor, item (bid item id), qty, where, notes, prev, st:{stageKey:{date}}}`;
+  stages `mark/prep/insp/rep/fin` (Marked, Prepped, Eng. OK, Repaired, Final OK), configurable.
+- Its Job Info has "Tablet app sync": writes the sync file through the Google Drive connector, trashes the previous
+  one, and folds in `tab_*` repairs from the tablet. Tablet keeps pins, sizes, photos; field app keeps what it typed.
 
 ## Data
 - Unit number = floor digit + 2-digit stack (406 = floor 4, stack 6). Stacks run 1–17 with no 13.
   There are 39 drops (1–38 plus 28A).
-- Drive layout: `Pre-existing conditions (videos and photos)/Stack N/Unit NNN/`.
+- Drive layout: `Pre-existing conditions (videos and photos)/Stack N/Unit NNN/`, plus `As-builts/` and `App sync/`.
+- Settings: features (`on(key)`; off hides, data stays), model, windLimit, sync, balconyTypes, dropBalcony, stages, codes.

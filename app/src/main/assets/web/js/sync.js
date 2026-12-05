@@ -105,7 +105,7 @@ export function pushSoon() {
   pushTimer = setTimeout(async () => {
     try {
       const rel = await N.writeText('sync/Frame Grabber repairs.json', JSON.stringify(exportPayload()));
-      await queueDrive(rel, 'Frame Grabber repairs.json', 'application/json', [SYNC_FOLDER]);
+      await queueDrive(rel, 'Frame Grabber repairs.json', 'text/plain', [SYNC_FOLDER]); // text so the field app's Drive reader can open it
     } catch (e) { console.warn('sync push', e); }
   }, 8000);
 }
