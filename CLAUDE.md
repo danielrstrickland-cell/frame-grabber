@@ -58,6 +58,8 @@ Read this first and open only the files the task touches.
   zipping. `rescan()` lists folders, probes new videos, then runs `readQr()` (QR, then OCR, then voice).
   Results are cached per video (`probed`, `qr`), so only new files get read.
 - `js/editor.js` — the video/photo editor: overlay drawing, timed markups, timeline, clips, grabs, notes.
+  Copies: `copySharp` (mode s1080: 1080p 30 fps, default), `copy720` (quick), `copy` (1080p every frame); `settings.copyQuality`
+  quick/sharp/full picks which comes first. On this tablet a 2:46 1080p60 iPhone video took 8 min as a 720p copy (fg-22).
   `openVideo` → `startVideo` (probe) → `tryPlayers()`: web, phone player hw/sw, copies 1080/720/Media3, in an
   order by file kind; first frame = success, remembered in `settings.playback`. In phone-player mode the <video>
   element's properties are overridden (`NV_PROPS`) and events re-fired, so the rest of the editor is unchanged.

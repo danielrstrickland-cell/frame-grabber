@@ -742,8 +742,10 @@ function renderSettings() {
     <div class="sw"><span>DR watermark</span>${tog('logo', st.stamp.logo)}</div>
     <p class="muted small">Watermark corner</p>
     <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-    <div class="card"><h3>Video players</h3><p class="muted small">Each video tries up to six ways to play: the web player, the phone's own player (hardware, then software decoder), and three kinds of playback copy. The way that works is remembered for that kind of file.</p>
-    ${Object.keys(st.playback || {}).length ? `<ul class="small">${Object.entries(st.playback).map(([k, w]) => `<li>${esc(k.replace('video/', '').toUpperCase())}: ${esc({ web: 'web player', phone: "phone's player", phoneSw: "phone's player, software", copy: '1080p copy', copy720: '720p copy', copyM3: 'copy, second way' }[w] || w)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing learned yet.</p>'}
+    <div class="card"><h3>Playback copy quality</h3><p class="muted small">iPhone HDR videos can't be decoded by this tablet's chip, so the app makes a copy to play. Sharper copies take longer to make; each video is only copied once. Grab photo always uses the original at full size, whatever you pick here.</p>
+    <div class="row wrap">${[['quick', 'Quick · 720p'], ['sharp', 'Sharp · 1080p'], ['full', 'Full · 1080p, every frame (slowest)']].map(([k, l]) => `<button data-copyq="${k}" class="${(st.copyQuality || 'sharp') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="card"><h3>Video players</h3><p class="muted small">Each video tries several ways to play: the web player, the phone's own player (hardware, then software decoder), and playback copies. The way that works is remembered for that kind of file.</p>
+    ${Object.keys(st.playback || {}).length ? `<ul class="small">${Object.entries(st.playback).map(([k, w]) => `<li>${esc(k.replace('video/', '').toUpperCase())}: ${esc({ web: 'web player', phone: "phone's player", phoneSw: "phone's player, software", copy: 'full 1080p copy', copySharp: 'sharp 1080p copy', copy720: 'quick 720p copy', copyM3: 'copy, second way', phoneCopy: "copy in the phone's player" }[w] || w)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing learned yet.</p>'}
     <button id="s-players">Forget and try them all again</button></div>
     <div class="card"><h3>Grouping</h3><div class="field"><label for="s-gap">Clips shot within this many minutes count as the same unit</label><input id="s-gap" type="number" min="1" max="120" value="${esc(st.groupGapMin)}"></div></div>
     <div class="card"><h3>QR unit cards</h3><p class="muted small">Hold one up to the camera for a second at the start of each video.</p><button id="s-qr">Print QR cards for every known unit</button></div>
@@ -856,6 +858,7 @@ $('settings').addEventListener('click', async e => {
       if (b.dataset.out === 'elev') await elevations(ui, d ? [d] : null);
     } catch (x) { ui.toast('Could not make it: ' + x.message); }
   }
+  if (b.dataset.copyq) { S.settings.copyQuality = b.dataset.copyq; save(); renderSettings(); ui.toast('Videos opened from now on get a ' + b.textContent.split(' · ')[0].toLowerCase() + ' copy'); return; }
   if (b.id === 's-players') { S.settings.playback = {}; Object.values(S.videos).forEach(v => { delete v.proxies; }); save(); renderSettings(); ui.toast('Players reset: the next video tries them all'); }
   if (b.id === 's-qr') $('b-qr').click();
   if (b.dataset.zip) { S.settings.zipMode = b.dataset.zip; save(); renderSettings(); }

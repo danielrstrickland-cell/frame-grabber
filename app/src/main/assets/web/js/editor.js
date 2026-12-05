@@ -203,8 +203,9 @@ export function createEditor(ui, onNote) {
     web: { label: 'web player' },
     phone: { label: "phone's own player", native: 'hw' },
     phoneSw: { label: "phone's player, software decoder", native: 'sw' },
-    copy: { label: '1080p playback copy', copy: '1080' },
-    copy720: { label: '720p simple copy', copy: '720' },
+    copySharp: { label: 'sharp 1080p copy', copy: 's1080' },
+    copy: { label: 'full 1080p copy (every frame)', copy: '1080' },
+    copy720: { label: 'quick 720p copy', copy: '720' },
     copyM3: { label: 'copy made a second way', copy: 'm3' },
     phoneCopy: { label: "720p copy in the phone's player", copy: '720', native: 'hw' },
   };
@@ -212,8 +213,12 @@ export function createEditor(ui, onNote) {
   const redo = {};
   function playerOrder(v) {
     // the quick 720p copy comes before the full 1080p one: it's done in a fraction of the time
-    const base = v.needsCopy || !v.vcodec || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy720', 'phoneCopy', 'copy', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy720', 'phoneCopy', 'copy', 'copyM3'];
-    const won = (S.settings.playback || {})[kindOf(v)];
+    // the copy quality picked in Settings goes first among the copies
+    const want = { quick: 'copy720', sharp: 'copySharp', full: 'copy' }[S.settings.copyQuality] || 'copySharp';
+    const copies = [want].concat(['copySharp', 'copy720', 'copy'].filter(k => k !== want));
+    const base = v.needsCopy || !v.vcodec || v.vcodec === 'unknown' ? ['phone', 'phoneSw', copies[0], copies[1], 'phoneCopy', copies[2], 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', copies[0], copies[1], 'phoneCopy', copies[2], 'copyM3'];
+    let won = (S.settings.playback || {})[kindOf(v)];
+    if (won === 'copy720' || won === 'copySharp' || won === 'copy') won = want; // a copy is what works: make it at the quality asked for
     return won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
   }
   const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
@@ -255,6 +260,7 @@ export function createEditor(ui, onNote) {
     webOff();
     N.makeProxy(v.uri, v.id, P.copy).then(r => {
       v.proxies = v.proxies || {}; v.proxies[P.copy] = r.rel; save();
+      if (r.how) logEvent('player', v.name + ' · ' + P.label + ' made: ' + r.how);
       if (!E.try || E.try.key !== key || E.video !== v) return;
       go(r.rel);
     }).catch(e => fail('could not make it (' + e.message + ')'));

@@ -270,20 +270,24 @@ public final class Clips {
             final int fBitrate = bitrate;
             final Handler main = new Handler(Looper.getMainLooper());
             // first the tablet's own decoder the way players set it up; Media3 Transformer if that fails
-            final boolean small = "720".equals(mode), m3only = "m3".equals(mode);
+            // 720: quick and small. s1080: sharp, 30 fps. anything else: 1080p at the video's own frame rate.
+            final boolean small = "720".equals(mode), sharp = "s1080".equals(mode), m3only = "m3".equals(mode);
             final long fDur = dur;
+            final double fFps = fps;
+            final int side = small ? 720 : 1080, cap = small || sharp ? 30 : 60;
             new Thread(() -> {
                 try {
                     if (m3only) throw new Exception("using Media3 for this copy");
                     try {
                         // the tablet's own decoders first (fast when they can read the file)
-                        if (small) Transcode.run(ctx, uri, out, done::progress, 720, 30, true);
-                        else Transcode.run(ctx, uri, out, done::progress, 1080, 60, false);
+                        final long began = System.currentTimeMillis();
+                        Transcode.run(ctx, uri, out, done::progress, side, cap, small);
+                        Soft.last = "tablet decoder, " + side + "p, " + (System.currentTimeMillis() - began) / 1000 + " s";
                     } catch (Exception hw) {
                         // then the built-in software decoder: slower, reads iPhone HDR video this tablet's decoders can't
                         android.util.Log.w("FG.Clips", "tablet decoders failed, using the built-in one", hw);
                         done.progress(0);
-                        try { Soft.copy(ctx, uri, out, done::progress, small ? 720 : 1080, small ? 30 : 60, fDur, 0, 0); }
+                        try { Soft.copy(ctx, uri, out, done::progress, side, cap, fDur, 0, 0, fFps); }
                         catch (Throwable soft) { throw new Exception(hw.getMessage() + "  ·  built-in decoder: " + soft); }
                     }
                     main.post(() -> done.ok(out));
@@ -405,7 +409,7 @@ public final class Clips {
                     final File cut = new File(out.getParentFile(), "cut_" + out.getName());
                     try {
                         int short_ = Math.min(job.optInt("width", 1920), job.optInt("height", 1080));
-                        Soft.copy(ctx, src, cut, p -> done.progress(p / 2), short_ > 0 ? short_ : 1080, 0, 0, (long) (a * 1000), (long) ((b - a) * 1000));
+                        Soft.copy(ctx, src, cut, p -> done.progress(p / 2), short_ > 0 ? short_ : 1080, 0, 0, (long) (a * 1000), (long) ((b - a) * 1000), 0);
                         main.post(() -> exportFrom(ctx, job, Uri.fromFile(cut), 0, b - a, out, new Done() {
                             @Override public void ok(File f) { cut.delete(); done.ok(f); }
                             @Override public void progress(int pct) { done.progress(50 + pct / 2); }

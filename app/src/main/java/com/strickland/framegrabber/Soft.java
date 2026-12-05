@@ -29,6 +29,8 @@ final class Soft {
     private Soft() {}
 
     private static final Object ONE = new Object(); // one job at a time: each uses every core
+    /** How the last copy was made, for the troubleshooting log. */
+    static volatile String last = "";
 
     private static String input(Context ctx, Uri uri) {
         if ("file".equals(uri.getScheme())) return uri.getPath();
@@ -91,8 +93,13 @@ final class Soft {
      * H.264 copy of the video (or of the part from ssMs lasting lenMs when lenMs &gt; 0), short side at most maxShort.
      * Tries the tablet's H.264 encoder, then two software encoders.
      */
-    static void copy(Context ctx, Uri uri, File out, Transcode.Progress p, int maxShort, int fpsCap, long durMs, long ssMs, long lenMs) throws Exception {
-        String rate = maxShort <= 720 ? "4M" : maxShort <= 1080 ? "10M" : "24M";
+    static void copy(Context ctx, Uri uri, File out, Transcode.Progress p, int maxShort, int fpsCap, long durMs, long ssMs, long lenMs, double srcFps) throws Exception {
+        // sharp enough that a paused frame holds up on the tablet's screen
+        String rate = maxShort <= 720 ? "5M" : maxShort <= 1080 ? (fpsCap > 0 && fpsCap < 60 ? "12M" : "18M") : "30M";
+        // 60 fps iPhone video carries every other frame as one nothing else depends on: for a 30 fps copy the
+        // decoder can skip those outright, which is close to half the work
+        final boolean half = fpsCap > 0 && fpsCap <= 30 && srcFps >= 50;
+        final long began = System.currentTimeMillis();
         String[][] encs = {
                 {"h264_mediacodec", "nv12", "-b:v", rate},
                 {"libopenh264", "yuv420p", "-b:v", rate},
@@ -102,6 +109,7 @@ final class Soft {
         for (String[] e : encs) {
             out.delete();
             List<String> a = new ArrayList<>(Arrays.asList("-y", "-hide_banner"));
+            if (half) a.addAll(Arrays.asList("-skip_frame", "nonref"));
             if (lenMs > 0) a.addAll(Arrays.asList("-ss", secs(ssMs), "-t", secs(lenMs)));
             a.addAll(Arrays.asList("-i", input(ctx, uri), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
                     "-vf", (fpsCap > 0 && fpsCap < 60 ? "fps=" + fpsCap + "," : "") + scale(maxShort) + ",format=" + e[1],
@@ -113,6 +121,7 @@ final class Soft {
                 exec(a, lenMs > 0 ? lenMs : durMs, p, 0);
                 if (!playable(out)) throw new Exception("the file it wrote has no picture");
                 if (p != null) p.pct(100);
+                last = "built-in decoder" + (half ? " (every other frame)" : "") + ", " + e[0] + ", " + maxShort + "p, " + (System.currentTimeMillis() - began) / 1000 + " s";
                 return;
             } catch (Exception x) {
                 fails.add(e[0] + ": " + x.getMessage());

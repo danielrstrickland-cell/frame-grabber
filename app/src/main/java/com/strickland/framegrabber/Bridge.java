@@ -682,7 +682,10 @@ public class Bridge {
             proxyWaiting.put(sid, w);
             out.delete();
             Clips.proxy(act, Uri.parse(uri), out, mode, new Clips.Done() {
-                @Override public void ok(File f) { for (String c : proxyWaiting.remove(sid)) act.reply(c, true, okJson); }
+                @Override public void ok(File f) {
+                    String j = "{\"rel\":\"proxy/" + sid + ".mp4\",\"how\":" + JSONObject.quote(Soft.last) + "}";
+                    for (String c : proxyWaiting.remove(sid)) act.reply(c, true, j);
+                }
                 @Override public void fail(String msg) { out.delete(); for (String c : proxyWaiting.remove(sid)) act.reply(c, false, JSONObject.quote(msg)); }
                 @Override public void progress(int pct) { act.event("proxy", "{\"id\":" + JSONObject.quote(sid) + ",\"pct\":" + pct + "}"); }
             });
