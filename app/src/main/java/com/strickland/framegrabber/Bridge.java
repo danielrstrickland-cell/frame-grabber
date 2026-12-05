@@ -437,6 +437,36 @@ public class Bridge {
     }
 
     // ---------- the phone's own video player (under the page) ----------
+    /** What's inside a file in the app's folder (a playback copy): size, top-level boxes, tracks. For the troubleshooting log. */
+    @JavascriptInterface public void inspect(String cb, String rel) {
+        bg(io, cb, () -> {
+            File f = new File(files(), rel);
+            JSONObject o = new JSONObject().put("size", f.length());
+            JSONArray boxes = new JSONArray();
+            try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+                long pos = 0;
+                while (pos + 8 <= r.length() && boxes.length() < 12) {
+                    r.seek(pos);
+                    long len = r.readInt() & 0xFFFFFFFFL;
+                    byte[] t = new byte[4]; r.readFully(t);
+                    if (len == 1) len = r.readLong(); else if (len == 0) len = r.length() - pos;
+                    boxes.put(new String(t, "ISO-8859-1") + ":" + len);
+                    if (len < 8) break;
+                    pos += len;
+                }
+            }
+            o.put("boxes", boxes);
+            JSONArray tracks = new JSONArray();
+            android.media.MediaExtractor x = new android.media.MediaExtractor();
+            try {
+                x.setDataSource(f.getAbsolutePath());
+                for (int i = 0; i < x.getTrackCount(); i++) tracks.put(x.getTrackFormat(i).toString());
+            } catch (Exception e) { tracks.put("extractor: " + e); }
+            finally { x.release(); }
+            return o.put("tracks", tracks);
+        });
+    }
+
     @JavascriptInterface public void nvOpen(String id, String uri, String mode) { act.runOnUiThread(() -> act.nativeVideo.open(id, uri, mode)); }
     @JavascriptInterface public void nvPlay() { act.runOnUiThread(() -> act.nativeVideo.play()); }
     @JavascriptInterface public void nvPause() { act.runOnUiThread(() -> act.nativeVideo.pause()); }

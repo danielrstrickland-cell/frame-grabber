@@ -206,11 +206,12 @@ export function createEditor(ui, onNote) {
     copy: { label: '1080p playback copy', copy: '1080' },
     copy720: { label: '720p simple copy', copy: '720' },
     copyM3: { label: 'copy made a second way', copy: 'm3' },
+    phoneCopy: { label: "720p copy in the phone's player", copy: '720', native: 'hw' },
   };
   const kindOf = v => (v.vcodec || 'unknown') + (v.hdr ? '+hdr' : '');
   function playerOrder(v) {
     // the quick 720p copy comes before the full 1080p one: it's done in a fraction of the time
-    const base = v.needsCopy || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy720', 'copy', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy720', 'copy', 'copyM3'];
+    const base = v.needsCopy || !v.vcodec || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy720', 'phoneCopy', 'copy', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy720', 'phoneCopy', 'copy', 'copyM3'];
     const won = (S.settings.playback || {})[kindOf(v)];
     return won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
   }
@@ -231,18 +232,19 @@ export function createEditor(ui, onNote) {
     if (i > 0) showMsg(`Trying ${i + 1} of ${list.length}: ${P.label}…`);
     const arm = (ms) => { clearTimeout(attemptTimer); attemptTimer = setTimeout(() => fail('no picture after ' + Math.round(ms / 1000) + ' s'), ms); };
     E.try.arm = arm;
-    if (P.native) { webOff(); nvOn(v, P.native); arm(12000); return; }
+    if (P.native && !P.copy) { webOff(); nvOn(v, P.native); arm(12000); return; }
     nvOff();
     if (!P.copy) { webPlay(mediaUrl(v.uri)); arm(9000); return; }
     const have = (v.proxies || {})[P.copy];
-    if (have) { webPlay(fileUrl(have, Date.now())); arm(9000); return; }
+    const go = rel => { if (P.native) { webOff(); nvOn(v, P.native, 'rel:' + rel); arm(12000); } else { webPlay(fileUrl(rel, Date.now())); arm(9000); } };
+    if (have) { go(have); return; }
     E.try.why = errs.length ? '\n' + errs.map(x => '✗ ' + x).join('\n') : '';
     showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%` + E.try.why);
     webOff();
     N.makeProxy(v.uri, v.id, P.copy).then(r => {
       v.proxies = v.proxies || {}; v.proxies[P.copy] = r.rel; save();
       if (!E.try || E.try.key !== key || E.video !== v) return;
-      webPlay(fileUrl(r.rel, Date.now())); arm(9000);
+      go(r.rel);
     }).catch(e => fail('could not make it (' + e.message + ')'));
   }
   function played() {
@@ -261,10 +263,36 @@ export function createEditor(ui, onNote) {
   onNative('proxy', p => { if (E.try && PLAYERS[E.try.key].copy && E.mode === 'video') showMsg(`Trying ${E.try.i + 1} of ${E.try.list.length}: making a ${PLAYERS[E.try.key].label}… ${p.pct}%` + (E.try.why || '')); });
 
   // web player
-  function webPlay(url) { vid.style.visibility = ''; vid.src = url; vid.load(); }
-  function webOff() { vid.removeAttribute('src'); vid.load(); }
-  vid.addEventListener('loadeddata', () => { if (!E.nvOn) played(); });
-  vid.addEventListener('error', () => { if (!E.nvOn && E.try) E.try.fail('error ' + (vid.error ? vid.error.code + (vid.error.message ? ' ' + vid.error.message : '') : '')); });
+  vid.poster = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  let webSeq = 0;
+  function webPlay(url) { vid.style.visibility = ''; webSeq++; vid.src = url; vid.load(); }
+  function webOff() { webSeq++; vid.removeAttribute('src'); vid.load(); }
+  const frames = () => { try { return vid.getVideoPlaybackQuality().totalVideoFrames; } catch (e) { return 0; } };
+  vid.addEventListener('loadeddata', () => {
+    if (E.nvOn || !E.try) return;
+    const seq = webSeq, t = E.try;
+    if (!vid.videoWidth) { t.fail('sound but no picture'); return; }
+    let done = false;
+    const ok = () => { if (done || seq !== webSeq || E.try !== t) return; done = true; played(); };
+    if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(ok);
+    // a paused video may not hand over a frame until it moves: nudge it, then check what was decoded
+    setTimeout(() => {
+      if (done || seq !== webSeq || E.try !== t) return;
+      if (frames() > 0) { ok(); return; }
+      const was = vid.muted; vid.muted = true;
+      vid.play().catch(() => {}).finally(() => setTimeout(() => {
+        vid.pause(); vid.muted = was;
+        if (done || seq !== webSeq || E.try !== t) return;
+        if (frames() > 0) { vid.currentTime = 0; ok(); } else t.fail('sound but no picture');
+      }, 1200));
+    }, 1500);
+  });
+  vid.addEventListener('error', () => {
+    if (E.nvOn || !E.try) return;
+    const t = E.try, P = PLAYERS[t.key], rel = P.copy && (t.v.proxies || {})[P.copy];
+    if (rel && N.inspect) N.inspect(rel).then(i => logEvent('player', t.v.name + ' · ' + P.label + ' file: ' + JSON.stringify(i).slice(0, 1500))).catch(() => {});
+    t.fail('error ' + (vid.error ? vid.error.code + (vid.error.message ? ' ' + vid.error.message : '') : ''));
+  });
 
   // the phone's own player draws under the page, lined up with the stage; the video element stands in for it
   const NV = { t: 0, dur: NaN, paused: true, rate: 1, w: 0, h: 0, ready: 0 };
@@ -274,7 +302,7 @@ export function createEditor(ui, onNote) {
     playbackRate: { get: () => NV.rate, set: r => { NV.rate = +r || 1; N.nvRate(NV.rate); } },
     videoWidth: { get: () => NV.w }, videoHeight: { get: () => NV.h }, error: { get: () => null },
   };
-  function nvOn(v, mode) {
+  function nvOn(v, mode, src) {
     nvOff();
     webOff();
     Object.assign(NV, { t: 0, dur: NaN, paused: true, rate: 1, w: 0, h: 0, ready: 0 });
@@ -285,7 +313,7 @@ export function createEditor(ui, onNote) {
     vid.style.visibility = 'hidden';
     stage.classList.add('native');
     E.nvOn = v.id;
-    N.nvOpen(v.id, v.uri, mode);
+    N.nvOpen(v.id, src || v.uri, mode);
     placeNative();
   }
   function nvOff() {
@@ -299,7 +327,9 @@ export function createEditor(ui, onNote) {
   function placeNative() {
     if (!E.nvOn) return;
     const ed = $('v-editor'), show = E.mode === 'video' && ed && !ed.hidden;
-    const sr = stage.getBoundingClientRect(), r = contentRect();
+    const sr = stage.getBoundingClientRect();
+    let r = contentRect();
+    if (!(r.w > 1 && r.h > 1)) r = { x: 0, y: 0, w: sr.width, h: sr.height };
     N.nvRect(sr.left + r.x, sr.top + r.y, r.w, r.h, show);
   }
   const fire = t => vid.dispatchEvent(new Event(t));

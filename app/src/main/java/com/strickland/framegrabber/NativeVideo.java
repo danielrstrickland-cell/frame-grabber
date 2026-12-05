@@ -43,7 +43,7 @@ final class NativeVideo {
     private ExoPlayer player;
     private String id = "";
     private final Handler h = new Handler(Looper.getMainLooper());
-    private boolean seeking;
+    private boolean seeking, shown;
 
     NativeVideo(MainActivity act, FrameLayout host) { this.act = act; this.host = host; }
 
@@ -74,9 +74,11 @@ final class NativeVideo {
         close();
         id = vid;
         final boolean sw = "sw".equals(mode);
+        // The view has to be visible with a real size from the start: an invisible TextureView never gets
+        // its drawing surface, and without one the player never decodes a frame (no picture, no error).
+        shown = false;
         view = new TextureView(act);
-        view.setVisibility(View.INVISIBLE);
-        host.addView(view, new FrameLayout.LayoutParams(1, 1));
+        host.addView(view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         DefaultRenderersFactory rf = new DefaultRenderersFactory(act) {
             @Override protected void buildVideoRenderers(Context c, int ext, MediaCodecSelector sel, boolean fb, Handler eh, VideoRendererEventListener el, long joinMs, ArrayList<Renderer> out) {
                 out.add(new Renderer2(c, selector(sw), eh, el));
@@ -87,7 +89,7 @@ final class NativeVideo {
         player.setVideoTextureView(view);
         player.setSeekParameters(SeekParameters.EXACT);
         player.addListener(new Player.Listener() {
-            @Override public void onRenderedFirstFrame() { send("frame", null); }
+            @Override public void onRenderedFirstFrame() { shown = true; send("frame", null); }
             @Override public void onVideoSizeChanged(VideoSize vs) {
                 if (vs.width == 0) return;
                 try { send("size", new JSONObject().put("w", Math.round(vs.width * (vs.pixelWidthHeightRatio > 0 ? vs.pixelWidthHeightRatio : 1f))).put("h", vs.height)); } catch (Exception ignored) {}
@@ -105,7 +107,8 @@ final class NativeVideo {
                 try { send("error", new JSONObject().put("msg", m)); } catch (Exception ignored) {}
             }
         });
-        player.setMediaItem(MediaItem.fromUri(Uri.parse(uri)));
+        Uri u = uri.startsWith("rel:") ? Uri.fromFile(new java.io.File(act.getFilesDir(), uri.substring(4))) : Uri.parse(uri);
+        player.setMediaItem(MediaItem.fromUri(u));
         player.prepare();
     }
 
@@ -142,11 +145,14 @@ final class NativeVideo {
     void rect(float x, float y, float w, float hgt, boolean show) {
         if (view == null) return;
         float d = act.getResources().getDisplayMetrics().density;
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Math.max(1, Math.round(w * d)), Math.max(1, Math.round(hgt * d)));
-        lp.leftMargin = Math.round(x * d);
-        lp.topMargin = Math.round(y * d);
-        view.setLayoutParams(lp);
-        view.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
+        if (w >= 2 && hgt >= 2) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(Math.round(w * d), Math.round(hgt * d));
+            lp.leftMargin = Math.round(x * d);
+            lp.topMargin = Math.round(y * d);
+            view.setLayoutParams(lp);
+        }
+        // stay visible until the first frame is drawn (the surface comes from drawing); hide only after that
+        view.setVisibility(show || !shown ? View.VISIBLE : View.INVISIBLE);
     }
 
     void close() {
@@ -154,5 +160,6 @@ final class NativeVideo {
         if (player != null) { player.release(); player = null; }
         if (view != null) { host.removeView(view); view = null; }
         seeking = false;
+        shown = false;
     }
 }

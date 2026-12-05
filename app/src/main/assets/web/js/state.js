@@ -80,6 +80,8 @@ export function loadState() {
       S = { ...f, ...s, settings: { ...f.settings, ...ss, stamp: { ...f.settings.stamp, ...(ss.stamp || {}) }, drive: { ...f.settings.drive, ...(ss.drive || {}) },
         model: { ...f.settings.model, ...(ss.model || {}) }, sync: { ...f.settings.sync, ...(ss.sync || {}) } } };
       ['repairs', 'stageAt'].forEach(k => { S[k] = S[k] || {}; });
+      // fg-19: the web player used to count sound alone as playing; forget the players picked that way
+      if ((S.settings.playV || 1) < 2) { S.settings.playback = {}; S.settings.playV = 2; }
     }
   } catch (e) { console.error('state', e); }
   return S;
