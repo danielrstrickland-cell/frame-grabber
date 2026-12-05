@@ -34,6 +34,8 @@ public class MainActivity extends Activity {
     LocalServer server;
     WebView web;
     Bridge bridge;
+    NativeVideo nativeVideo;
+    android.widget.FrameLayout stack;
 
     interface ResultMapper { String map(int resultCode, Intent data) throws Exception; }
 
@@ -63,7 +65,6 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setTextZoom(100);
-        web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest req) {
                 Uri u = req.getUrl();
@@ -84,7 +85,17 @@ public class MainActivity extends Activity {
         // Android 15+), and follow the window when it's resized.
         android.widget.FrameLayout root = new android.widget.FrameLayout(this);
         root.setBackgroundColor(0xFF141312);
-        root.addView(web, new android.widget.FrameLayout.LayoutParams(
+        // the phone's own video player draws under the page; the page is transparent where the video shows
+        stack = new android.widget.FrameLayout(this);
+        stack.setBackgroundColor(0xFF141312);
+        android.widget.FrameLayout videoHost = new android.widget.FrameLayout(this);
+        stack.addView(videoHost, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        web.setBackgroundColor(0x00000000);
+        stack.addView(web, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        nativeVideo = new NativeVideo(this, videoHost);
+        root.addView(stack, new android.widget.FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             int l, t, r, b;
@@ -126,6 +137,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (nativeVideo != null) nativeVideo.close();
         if (bridge != null) bridge.shutdown();
         if (server != null) server.shutdown();
         if (web != null) web.destroy();

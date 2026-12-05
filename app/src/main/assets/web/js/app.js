@@ -25,6 +25,7 @@ const ui = {
     if (v === 'building') ensureBuilding();
     if (v === 'videos') renderVideos();
     if (v === 'settings') renderSettings();
+    try { setTimeout(() => editor.placeNative(), 0); } catch (e) {}
   },
   changed() { stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
   pickUnit, confirm: confirmBox,
@@ -658,6 +659,9 @@ function renderSettings() {
     <div class="sw"><span>DR watermark</span>${tog('logo', st.stamp.logo)}</div>
     <p class="muted small">Watermark corner</p>
     <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="card"><h3>Video players</h3><p class="muted small">Each video tries up to six ways to play: the web player, the phone's own player (hardware, then software decoder), and three kinds of playback copy. The way that works is remembered for that kind of file.</p>
+    ${Object.keys(st.playback || {}).length ? `<ul class="small">${Object.entries(st.playback).map(([k, w]) => `<li>${esc(k.replace('video/', '').toUpperCase())}: ${esc({ web: 'web player', phone: "phone's player", phoneSw: "phone's player, software", copy: '1080p copy', copy720: '720p copy', copyM3: 'copy, second way' }[w] || w)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing learned yet.</p>'}
+    <button id="s-players">Forget and try them all again</button></div>
     <div class="card"><h3>Grouping</h3><div class="field"><label for="s-gap">Clips shot within this many minutes count as the same unit</label><input id="s-gap" type="number" min="1" max="120" value="${esc(st.groupGapMin)}"></div></div>
     <div class="card"><h3>QR unit cards</h3><p class="muted small">Hold one up to the camera for a second at the start of each video.</p><button id="s-qr">Print QR cards for every known unit</button></div>
     <div class="card"><h3>Original videos zip</h3><p class="muted small">Where "Zip original videos" on a unit puts the zip. A copy also stays in the tablet folder when one is set.</p>
@@ -766,6 +770,7 @@ $('settings').addEventListener('click', async e => {
       if (b.dataset.out === 'elev') await elevations(ui, d ? [d] : null);
     } catch (x) { ui.toast('Could not make it: ' + x.message); }
   }
+  if (b.id === 's-players') { S.settings.playback = {}; Object.values(S.videos).forEach(v => { delete v.proxies; }); save(); renderSettings(); ui.toast('Players reset: the next video tries them all'); }
   if (b.id === 's-qr') $('b-qr').click();
   if (b.dataset.zip) { S.settings.zipMode = b.dataset.zip; save(); renderSettings(); }
   if (b.id === 's-speech') {
@@ -850,6 +855,13 @@ $('top-up').addEventListener('click', () => ui.showView('settings'));
 onNative('speech', p => { const el = $('s-speech-pct'); if (el) el.textContent = p.pct + '%'; });
 
 // ---------- start ----------
+// On the tablet the page is see-through so the phone's video player can show under the editor;
+// the same colour is painted behind it.
+if (isTablet) {
+  document.documentElement.classList.add('tablet');
+  const paint = () => N.setBackdrop(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#141312');
+  paint(); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
+}
 const editor = createEditor(ui);
 onNative('resume', () => { if (S.settings.sources.length) rescan(true); syncNow(false); fetchWind(); if (building) building.sunNow(); });
 onNative('pause', () => save(true));

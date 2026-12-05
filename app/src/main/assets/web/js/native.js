@@ -76,7 +76,12 @@ export const N = {
   downloadSpeech: () => call('downloadSpeech'),
   transcribe: (uri, startMs, endMs) => call('transcribe', uri, startMs, endMs),
   exportClip: job => call('exportClip', JSON.stringify(job)),
-  makeProxy: (uri, id) => call('makeProxy', uri, id),
+  makeProxy: (uri, id, mode) => call('makeProxy', uri, id, mode || '1080'),
+  nvOpen: (id, uri, mode) => hasNative ? window.Native.nvOpen(id, uri, mode) : mockNv(id, mode),
+  nvPlay: () => hasNative && window.Native.nvPlay(), nvPause: () => hasNative && window.Native.nvPause(),
+  nvSeek: ms => hasNative && window.Native.nvSeek(ms), nvRate: r => hasNative && window.Native.nvRate(r),
+  nvRect: (x, y, w, h, show) => hasNative && window.Native.nvRect(x, y, w, h, !!show), nvClose: () => hasNative && window.Native.nvClose(),
+  setBackdrop: c => hasNative && window.Native.setBackdrop(c),
   pickImage: (rel, camera) => call('pickImage', rel, !!camera),
   writeText: (rel, text) => call('writeText', rel, text),
   asBuiltPdf: data => call('asBuiltPdf', JSON.stringify(data)),
@@ -85,6 +90,8 @@ export const N = {
   folderReadNewest: (tree, prefix) => call('folderReadNewest', tree, prefix),
 };
 let mockSpeech = false;
+// the browser has no phone player: report it so the next way gets tried
+const mockNv = (id, mode) => setTimeout(() => window.__nativeEvent('nv', { type: 'error', id, msg: 'no phone player in the browser (' + mode + ')' }), 150);
 const mockQueue = { waiting: 0, failed: 0, wifi: 0, done: 0 };
 
 // ---------- browser mock ----------
@@ -144,6 +151,6 @@ const mock = {
   elevationPdf(id) { done(id, 'pdf/Elevation.pdf', 300); },
   driveReadNewest(id) { done(id, window.__mockSync || null, 200); },
   folderReadNewest(id) { done(id, window.__mockSync || null, 200); },
-  makeProxy(id, uri, vid) { [40, 90].forEach((p, i) => setTimeout(() => window.__nativeEvent('proxy', { id: vid, pct: p }), 300 * (i + 1))); done(id, { rel: 'demo.mp4' }, 900); },
+  makeProxy(id, uri, vid, mode) { [40, 90].forEach((p, i) => setTimeout(() => window.__nativeEvent('proxy', { id: vid, pct: p }), 300 * (i + 1))); done(id, { rel: 'demo.mp4' }, 900); },
   exportClip(id, job) { [30, 70].forEach((p, i) => setTimeout(() => window.__nativeEvent('clip', { pct: p }), 200 * (i + 1))); done(id, { rel: 'clips/' + JSON.parse(job).id + '.mp4', size: 1 }, 800); },
 };

@@ -30,6 +30,8 @@ Read this first and open only the files the task touches.
   `proxy()` makes the playback copy: `Transcode` first, Media3 as the fallback.
 - `Transcode` — own MediaExtractor → MediaCodec decoder → OpenGL → H.264 encoder → MediaMuxer
   (AAC copied). Used for iPhone HDR/Dolby Vision files the WebView can't play.
+- `NativeVideo` — Media3 ExoPlayer into a TextureView under the transparent WebView, placed over the editor
+  stage by JS (`nvRect`). DV profile keys stripped for non-DV decoders; mode hw/sw (software decoders first).
 - `Speech` — Vosk offline transcription (model downloaded at runtime) and spoken-unit parsing.
 - `Pdfs` — per-unit report (with optional 3D cover image) and the QR card sheet (PdfDocument).
 - `AsBuilt` — as-built repair report and elevation drawings (11x17 at 1/8" or letter fit).
@@ -47,7 +49,9 @@ Read this first and open only the files the task touches.
   zipping. `rescan()` lists folders, probes new videos, then runs `readQr()` (QR, then OCR, then voice).
   Results are cached per video (`probed`, `qr`), so only new files get read.
 - `js/editor.js` — the video/photo editor: overlay drawing, timed markups, timeline, clips, grabs, notes.
-  `openVideo` → `startVideo` (probe; HDR/HEVC goes straight to `fallback()` = make the playback copy).
+  `openVideo` → `startVideo` (probe) → `tryPlayers()`: web, phone player hw/sw, copies 1080/720/Media3, in an
+  order by file kind; first frame = success, remembered in `settings.playback`. In phone-player mode the <video>
+  element's properties are overridden (`NV_PROPS`) and events re-fired, so the rest of the editor is unchanged.
 - `js/render.js` — markup drawing, stamp, DR watermark, final photo render.
 - `js/plan.js` — floor-plan geometry: outline, drop segments (`DROPS`), `dropWall()` (feet; +x north, +z east).
 - `js/building.js` — three.js site and building: styles (realistic/clean/night), auto quality tiers, live sun

@@ -354,6 +354,19 @@ public class Bridge {
         return null;
     }
 
+    // ---------- the phone's own video player (under the page) ----------
+    @JavascriptInterface public void nvOpen(String id, String uri, String mode) { act.runOnUiThread(() -> act.nativeVideo.open(id, uri, mode)); }
+    @JavascriptInterface public void nvPlay() { act.runOnUiThread(() -> act.nativeVideo.play()); }
+    @JavascriptInterface public void nvPause() { act.runOnUiThread(() -> act.nativeVideo.pause()); }
+    @JavascriptInterface public void nvSeek(double ms) { act.runOnUiThread(() -> act.nativeVideo.seek((long) ms)); }
+    @JavascriptInterface public void nvRate(double r) { act.runOnUiThread(() -> act.nativeVideo.rate((float) r)); }
+    @JavascriptInterface public void nvRect(double x, double y, double w, double h, boolean show) { act.runOnUiThread(() -> act.nativeVideo.rect((float) x, (float) y, (float) w, (float) h, show)); }
+    @JavascriptInterface public void nvClose() { act.runOnUiThread(() -> act.nativeVideo.close()); }
+    /** The page is see-through so the video can show; this paints the same colour behind it. */
+    @JavascriptInterface public void setBackdrop(String color) {
+        act.runOnUiThread(() -> { try { act.stack.setBackgroundColor(android.graphics.Color.parseColor(color)); } catch (Exception ignored) {} });
+    }
+
     // ---------- repairs, as-builts, field app sync ----------
     /** A photo for a repair, from the camera or the gallery, copied into the app at {rel}. Returns {rel, w, h} or null if cancelled. */
     @JavascriptInterface public void pickImage(String cb, String rel, boolean camera) {
@@ -535,8 +548,8 @@ public class Bridge {
     /** Callbacks waiting on a playback copy that's already being made, so reopening a video doesn't start a second one. */
     private final java.util.Map<String, java.util.List<String>> proxyWaiting = new java.util.HashMap<>();
 
-    @JavascriptInterface public void makeProxy(String cb, String uri, String id) {
-        final String sid = safe(id);
+    @JavascriptInterface public void makeProxy(String cb, String uri, String id, String mode) {
+        final String sid = safe(id) + "_" + safe(mode == null || mode.isEmpty() ? "1080" : mode);
         final File out = new File(files(), "proxy/" + sid + ".mp4");
         final String okJson = "{\"rel\":\"proxy/" + sid + ".mp4\"}";
         act.runOnUiThread(() -> {
@@ -547,7 +560,7 @@ public class Bridge {
             w.add(cb);
             proxyWaiting.put(sid, w);
             out.delete();
-            Clips.proxy(act, Uri.parse(uri), out, new Clips.Done() {
+            Clips.proxy(act, Uri.parse(uri), out, mode, new Clips.Done() {
                 @Override public void ok(File f) { for (String c : proxyWaiting.remove(sid)) act.reply(c, true, okJson); }
                 @Override public void fail(String msg) { out.delete(); for (String c : proxyWaiting.remove(sid)) act.reply(c, false, JSONObject.quote(msg)); }
                 @Override public void progress(int pct) { act.event("proxy", "{\"id\":" + JSONObject.quote(sid) + ",\"pct\":" + pct + "}"); }

@@ -249,7 +249,7 @@ public final class Clips {
      * An H.264 copy for smooth playback when the tablet's web player can't show the original (iPhone
      * Dolby Vision / HDR .mov). Full resolution up to 1080p so a photo grabbed from it is still sharp.
      */
-    static void proxy(Context ctx, Uri uri, File out, Done done) {
+    static void proxy(Context ctx, Uri uri, File out, String mode, Done done) {
         try {
             out.getParentFile().mkdirs();
             int w = 1920, h = 1080; double fps = 30;
@@ -268,9 +268,12 @@ public final class Clips {
             final int fBitrate = bitrate;
             final Handler main = new Handler(Looper.getMainLooper());
             // first the tablet's own decoder the way players set it up; Media3 Transformer if that fails
+            final boolean small = "720".equals(mode), m3only = "m3".equals(mode);
             new Thread(() -> {
                 try {
-                    Transcode.run(ctx, uri, out, done::progress);
+                    if (m3only) throw new Exception("using Media3 for this copy");
+                    if (small) Transcode.run(ctx, uri, out, done::progress, 720, 30, true);
+                    else Transcode.run(ctx, uri, out, done::progress, 1080, 60, false);
                     main.post(() -> done.ok(out));
                     return;
                 } catch (Exception e) {

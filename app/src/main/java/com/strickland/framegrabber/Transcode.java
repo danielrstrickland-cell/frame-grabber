@@ -39,7 +39,7 @@ final class Transcode {
 
     private Transcode() {}
 
-    static void run(Context ctx, Uri uri, File out, Progress progress) throws Exception {
+    static void run(Context ctx, Uri uri, File out, Progress progress, int maxShort, int fpsCap, boolean baseline) throws Exception {
         MediaExtractor vx = new MediaExtractor();
         MediaExtractor ax = null;
         MediaCodec dec = null, enc = null;
@@ -70,7 +70,8 @@ final class Transcode {
 
             // output: same size up to 1080 on the short side, even numbers for the encoder
             int ow = w, oh = h, s = Math.min(w, h);
-            if (s > 1080) { ow = w * 1080 / s; oh = h * 1080 / s; }
+            if (s > maxShort) { ow = w * maxShort / s; oh = h * maxShort / s; }
+            final int outFps = Math.min(fps, fpsCap);
             ow &= ~1; oh &= ~1;
 
             // audio, copied straight through
@@ -87,11 +88,17 @@ final class Transcode {
             step = "encoder";
             MediaFormat ef = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, ow, oh);
             ef.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            ef.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.min(40_000_000L, Math.max(10_000_000L, (long) ow * oh * Math.min(fps, 60) / 8)));
-            ef.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            ef.setInteger(MediaFormat.KEY_BIT_RATE, (int) Math.min(40_000_000L, Math.max(baseline ? 4_000_000L : 10_000_000L, (long) ow * oh * outFps / 8)));
+            ef.setInteger(MediaFormat.KEY_FRAME_RATE, outFps);
+            if (baseline) { ef.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline); ef.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31); }
             ef.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
             enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            enc.configure(ef, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            try { enc.configure(ef, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); }
+            catch (Exception pe) { // the profile request wasn't accepted: let the encoder pick
+                ef.removeKey(MediaFormat.KEY_PROFILE); ef.removeKey(MediaFormat.KEY_LEVEL);
+                enc.release(); enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                enc.configure(ef, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            }
             Surface encSurface = enc.createInputSurface();
             enc.start();
 
@@ -120,7 +127,7 @@ final class Transcode {
             ByteBuffer abuf = ByteBuffer.allocate(af != null && af.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE) ? Math.max(64 * 1024, af.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)) : 256 * 1024);
             MediaCodec.BufferInfo ai = new MediaCodec.BufferInfo();
             boolean inDone = false, decDone = false, encDone = false, audioDone = ax == null;
-            long lastPct = -1, lastVideoUs = 0;
+            long lastPct = -1, lastVideoUs = 0, lastFrameUs = -1;
             float[] mtx = new float[16];
             while (!encDone) {
                 if (!inDone) {
@@ -137,6 +144,9 @@ final class Transcode {
                     if (oi >= 0) {
                         boolean eos = (di.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                         boolean render = di.size > 0 || !eos;
+                        // keep to the frame rate asked for: skip frames that come too soon
+                        if (render && lastFrameUs >= 0 && di.presentationTimeUs - lastFrameUs < 1_000_000L / outFps - 2000) render = false;
+                        if (render) lastFrameUs = di.presentationTimeUs;
                         dec.releaseOutputBuffer(oi, render);
                         if (render) {
                             synchronized (lock) {

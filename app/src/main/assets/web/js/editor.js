@@ -40,6 +40,7 @@ export function createEditor(ui) {
     Object.assign(ov.style, { left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
     ov.width = Math.max(1, Math.round(r.w * dpr)); ov.height = Math.max(1, Math.round(r.h * dpr));
     draw();
+    placeNative();
   }
   new ResizeObserver(layout).observe(stage);
 
@@ -196,32 +197,122 @@ export function createEditor(ui) {
   });
   vid.addEventListener('play', () => $('tp-play').classList.add('playing'));
   vid.addEventListener('pause', () => $('tp-play').classList.remove('playing'));
-  let stallTimer = 0;
-  // no first frame within 8 s means the player can read the file but can't show it
-  const watch = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { if (vid.readyState < 2) fallback('no picture after 8 s'); }, 8000); };
-  vid.addEventListener('loadeddata', () => clearTimeout(stallTimer));
-  vid.addEventListener('loadedmetadata', () => { layout(); timeline(); });
-  vid.addEventListener('loadeddata', () => { $('ed-msg').hidden = true; });
-  // The tablet's web player can't show some camera files (iPhone Dolby Vision/HDR .mov). Make a 1080p playback
-  // copy once; photos and clips still come from the original at full resolution.
-  vid.addEventListener('error', () => fallback('error ' + (vid.error ? vid.error.code : 0)));
-  function fallback(why) {
-    clearTimeout(stallTimer);
-    const v = E.video; if (!v || E.mode !== 'video') return;
-    const code = why;
-    if (v.proxy && !E.proxyTried) { N.deleteFile(v.proxy); v.proxy = ''; save(); }
-    if (E.proxyTried) { showMsg('This video won\'t play here (' + code + '). Frame grabs still work: drag the timeline and tap Grab photo.'); return; }
-    E.proxyTried = true;
-    showMsg('Getting this video ready to play… 0%');
-    // let go of the web player's hold on the hardware decoder so the copy can use it
-    vid.removeAttribute('src'); vid.load();
-    N.makeProxy(v.uri, v.id).then(r => {
-      v.proxy = r.rel; save();
-      if (E.video === v) { vid.src = fileUrl(r.rel, Date.now()); vid.load(); watch(); }
-    }).catch(e => showMsg('This video won\'t play here: ' + e.message));
+  // ----- players: several ways to show a video, tried in turn; the one that works is remembered -----
+  const PLAYERS = {
+    web: { label: 'web player' },
+    phone: { label: "phone's own player", native: 'hw' },
+    phoneSw: { label: "phone's player, software decoder", native: 'sw' },
+    copy: { label: '1080p playback copy', copy: '1080' },
+    copy720: { label: '720p simple copy', copy: '720' },
+    copyM3: { label: 'copy made a second way', copy: 'm3' },
+  };
+  const kindOf = v => (v.vcodec || 'unknown') + (v.hdr ? '+hdr' : '');
+  function playerOrder(v) {
+    const base = v.needsCopy || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy', 'copy720', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy', 'copy720', 'copyM3'];
+    const won = (S.settings.playback || {})[kindOf(v)];
+    return won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
   }
-  onNative('proxy', p => { if (E.video && E.mode === 'video' && !E.video.proxy && !$('ed-msg').hidden) showMsg('Getting this video ready to play… ' + p.pct + '%'); });
   const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
+  let attemptTimer = 0;
+  function tryPlayers(v, list, i, errs) {
+    clearTimeout(attemptTimer);
+    if (E.video !== v) return;
+    if (i >= list.length) {
+      E.try = null; nvOff();
+      showMsg(`None of the ${list.length} ways could play this video on this tablet:\n` + errs.map((e, k) => `${k + 1}. ${e}`).join('\n') + '\nFrame grabs still work: drag the timeline and tap Grab photo.');
+      return;
+    }
+    const key = list[i], P = PLAYERS[key];
+    E.try = { v, list, i, errs, key };
+    const fail = why => { if (!E.try || E.try.key !== key || E.video !== v) return; errs.push(P.label + ': ' + why); tryPlayers(v, list, i + 1, errs); };
+    E.try.fail = fail;
+    if (i > 0) showMsg(`Trying ${i + 1} of ${list.length}: ${P.label}…`);
+    const arm = (ms) => { clearTimeout(attemptTimer); attemptTimer = setTimeout(() => fail('no picture after ' + Math.round(ms / 1000) + ' s'), ms); };
+    E.try.arm = arm;
+    if (P.native) { webOff(); nvOn(v, P.native); arm(12000); return; }
+    nvOff();
+    if (!P.copy) { webPlay(mediaUrl(v.uri)); arm(9000); return; }
+    const have = (v.proxies || {})[P.copy];
+    if (have) { webPlay(fileUrl(have, Date.now())); arm(9000); return; }
+    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%`);
+    webOff();
+    N.makeProxy(v.uri, v.id, P.copy).then(r => {
+      v.proxies = v.proxies || {}; v.proxies[P.copy] = r.rel; save();
+      if (!E.try || E.try.key !== key || E.video !== v) return;
+      webPlay(fileUrl(r.rel, Date.now())); arm(9000);
+    }).catch(e => fail('could not make it (' + e.message + ')'));
+  }
+  function played() {
+    clearTimeout(attemptTimer);
+    const t = E.try; if (!t) return;
+    E.try = null;
+    $('ed-msg').hidden = true;
+    const P = PLAYERS[t.key];
+    if (P.copy) t.v.proxy = (t.v.proxies || {})[P.copy] || t.v.proxy;
+    S.settings.playback = S.settings.playback || {};
+    if (S.settings.playback[kindOf(t.v)] !== t.key) { S.settings.playback[kindOf(t.v)] = t.key; }
+    E.playerName = P.label;
+    save();
+  }
+  onNative('proxy', p => { if (E.try && PLAYERS[E.try.key].copy && E.mode === 'video') showMsg(`Trying ${E.try.i + 1} of ${E.try.list.length}: making a ${PLAYERS[E.try.key].label}… ${p.pct}%`); });
+
+  // web player
+  function webPlay(url) { vid.style.visibility = ''; vid.src = url; vid.load(); }
+  function webOff() { vid.removeAttribute('src'); vid.load(); }
+  vid.addEventListener('loadeddata', () => { if (!E.nvOn) played(); });
+  vid.addEventListener('error', () => { if (!E.nvOn && E.try) E.try.fail('error ' + (vid.error ? vid.error.code + (vid.error.message ? ' ' + vid.error.message : '') : '')); });
+
+  // the phone's own player draws under the page, lined up with the stage; the video element stands in for it
+  const NV = { t: 0, dur: NaN, paused: true, rate: 1, w: 0, h: 0, ready: 0 };
+  const NV_PROPS = {
+    currentTime: { get: () => NV.t, set: x => { NV.t = Math.max(0, +x || 0); N.nvSeek(NV.t * 1000); } },
+    duration: { get: () => NV.dur }, paused: { get: () => NV.paused }, readyState: { get: () => NV.ready },
+    playbackRate: { get: () => NV.rate, set: r => { NV.rate = +r || 1; N.nvRate(NV.rate); } },
+    videoWidth: { get: () => NV.w }, videoHeight: { get: () => NV.h }, error: { get: () => null },
+  };
+  function nvOn(v, mode) {
+    nvOff();
+    webOff();
+    Object.assign(NV, { t: 0, dur: NaN, paused: true, rate: 1, w: 0, h: 0, ready: 0 });
+    Object.entries(NV_PROPS).forEach(([k, d]) => Object.defineProperty(vid, k, { ...d, configurable: true }));
+    vid.play = () => { N.nvPlay(); return Promise.resolve(); };
+    vid.pause = () => N.nvPause();
+    vid.load = () => {};
+    vid.style.visibility = 'hidden';
+    stage.classList.add('native');
+    E.nvOn = v.id;
+    N.nvOpen(v.id, v.uri, mode);
+    placeNative();
+  }
+  function nvOff() {
+    if (!E.nvOn) return;
+    E.nvOn = null;
+    Object.keys(NV_PROPS).concat(['play', 'pause', 'load']).forEach(k => { delete vid[k]; });
+    vid.style.visibility = '';
+    stage.classList.remove('native');
+    N.nvClose();
+  }
+  function placeNative() {
+    if (!E.nvOn) return;
+    const ed = $('v-editor'), show = E.mode === 'video' && ed && !ed.hidden;
+    const sr = stage.getBoundingClientRect(), r = contentRect();
+    N.nvRect(sr.left + r.x, sr.top + r.y, r.w, r.h, show);
+  }
+  const fire = t => vid.dispatchEvent(new Event(t));
+  onNative('nv', e => {
+    if (!E.nvOn || !E.video || e.id !== E.nvOn) return;
+    switch (e.type) {
+      case 'size': NV.w = e.w; NV.h = e.h; layout(); break;
+      case 'ready': if (!(NV.dur > 0)) { NV.dur = e.dur; NV.ready = Math.max(NV.ready, 1); fire('loadedmetadata'); layout(); } break;
+      case 'frame': NV.ready = 2; fire('loadeddata'); played(); placeNative(); break;
+      case 'time': NV.t = e.t; fire('timeupdate'); break;
+      case 'seeked': NV.t = e.t; fire('seeked'); break;
+      case 'play': NV.paused = false; fire('play'); break;
+      case 'pause': NV.paused = true; fire('pause'); break;
+      case 'ended': NV.paused = true; fire('pause'); fire('ended'); break;
+      case 'error': if (E.try) E.try.fail(e.msg || 'error'); else showMsg("The phone's player stopped: " + (e.msg || '')); break;
+    }
+  });
   let raf = 0;
   const tick = () => { raf = 0; draw(); playhead(); };
   vid.addEventListener('timeupdate', () => { if (!raf) raf = requestAnimationFrame(tick); });
@@ -426,33 +517,31 @@ export function createEditor(ui) {
     E.mode = 'video'; E.shot = null; E.img = null; E.sel = null; E.undo = []; E.redo = []; E.clipIn = E.clipOut = null;
     if (!E.video || E.video.id !== v.id) {
       E.video = v;
-      E.proxyTried = false;
       $('ed-msg').hidden = true;
-      if (v.proxy) { vid.src = fileUrl(v.proxy); vid.load(); watch(); }
-      else startVideo(v);
+      startVideo(v);
     } else E.video = v;
     if (atTime != null) vid.addEventListener('loadedmetadata', () => { vid.currentTime = atTime; }, { once: true });
     ui.showView('editor');
     refresh(); layout();
   }
 
-  // Camera files the web player can't show (iPhone HDR / Dolby Vision, HEVC) go straight to a playback copy.
+  // Find out what the file is, then try the players in the order most likely to work for it.
   async function startVideo(v) {
-    if (v.vcodec === undefined) {
+    nvOff(); webOff();
+    if (v.vcodec === undefined || v.hdr === undefined) {
       showMsg('Opening…');
-      try { const p = await N.probe(v.uri); v.vcodec = p.vcodec || ''; v.needsCopy = !!p.needsCopy; if (p.fps && !v.fps) v.fps = p.fps; save(); }
-      catch (e) { v.vcodec = ''; v.needsCopy = false; }
+      try { const p = await N.probe(v.uri); v.vcodec = p.vcodec || 'unknown'; v.hdr = !!p.hdr; v.needsCopy = !!p.needsCopy; if (p.fps && !v.fps) v.fps = p.fps; save(); }
+      catch (e) { v.vcodec = 'unknown'; v.hdr = false; v.needsCopy = false; }
     }
     if (E.video !== v) return;
-    if (v.needsCopy) { fallback('needs a playback copy'); return; }
-    $('ed-msg').hidden = true;
-    vid.src = mediaUrl(v.uri); vid.load(); watch();
+    tryPlayers(v, playerOrder(v), 0, []);
   }
 
   function refresh() {
     const photo = E.mode === 'photo';
     stage.classList.toggle('photo', photo);
     vid.hidden = photo;
+    setTimeout(placeNative, 0);
     $('ed-transport').hidden = photo;
     $('tl').hidden = photo;
     $('ed-photo').hidden = !photo;
@@ -470,5 +559,6 @@ export function createEditor(ui) {
   });
 
   refreshTools();
-  return { openVideo, openPhoto, finalize, back: () => { if (E.mode === 'photo') { backToVideo(); return true; } return false; }, get state() { return E; }, refresh };
+  return { openVideo, openPhoto, finalize, back: () => { if (E.mode === 'photo') { backToVideo(); return true; } return false; }, get state() { return E; }, refresh, placeNative,
+    playersTried: () => (S.settings.playback || {}), resetPlayers: () => { S.settings.playback = {}; save(); } };
 }
