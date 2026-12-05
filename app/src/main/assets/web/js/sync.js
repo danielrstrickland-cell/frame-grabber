@@ -1,0 +1,111 @@
+// Field app sync. The field app writes "La Palma sync <time>.json" into an "App sync" folder in the
+// Drive folder this app uploads to; or its "La Palma backup <date>.json" sits in a tablet folder.
+// This app reads the newest one, and (when switched on) writes "Frame Grabber repairs.json" back.
+import { S, save, on, queueDrive, stagesList, unitPad } from './state.js';
+import { N } from './native.js';
+
+export const SYNC_FOLDER = 'App sync';
+const dropNum = name => { const m = String(name || '').match(/(\d+\s*[A-Za-z]?)/); return m ? m[1].replace(/\s+/g, '').toUpperCase() : String(name || ''); };
+
+/** Pulls the useful parts out of either file shape. */
+export function normalize(raw) {
+  const j = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const c = j.collections || j; // backup file keeps everything under collections
+  const config = c.config || {};
+  const allow = j.items || (config.allowances && config.allowances.items) || [];
+  const rst = j.rstages || (config.rstages && config.rstages.list) || null;
+  const drops = {};
+  Object.entries(c.drops || {}).forEach(([id, d]) => { drops[id] = { name: d.name || id, num: dropNum(d.name || id), stacks: d.stacks || '' }; });
+  return { items: allow.map(i => ({ id: i.id, name: i.name, unit: i.unit || '' })), rstages: rst, drops, repairs: c.repairs || {}, exported: j.exported || '' };
+}
+
+const STAGE_KEYS = { marked: 'mark', prepped: 'prep', 'eng. ok': 'insp', repaired: 'rep', 'final ok': 'fin' };
+function stagesFrom(list) {
+  if (!Array.isArray(list) || list.length < 2) return null;
+  return list.map((n, i) => [STAGE_KEYS[String(n).toLowerCase()] || 's' + i, String(n)]);
+}
+
+function unitOf(r) {
+  const st = String(r.stack || '').replace(/\D/g, ''), fl = String(r.floor || '').replace(/\D/g, '');
+  if (st.length > 2) return st;
+  if (st && fl) return unitPad(fl, st);
+  return '';
+}
+
+/** Folds the field app's data in. Field-owned fields win; pins, sizes and photos made here stay. */
+export function ingest(data, from) {
+  const stages = stagesFrom(data.rstages);
+  if (stages) S.settings.stages = stages;
+  S.field = { items: data.items, drops: data.drops, at: Date.now(), exported: data.exported, from };
+  let added = 0, updated = 0;
+  Object.entries(data.repairs).forEach(([fid, fr]) => {
+    if (!fr) return;
+    if (String(fid).startsWith('tab_')) { // one of ours, round-tripped: take only its stage dates
+      const mine = S.repairs[String(fid).slice(4)];
+      if (mine && fr.st) { mine.st = { ...fr.st, ...mine.st }; }
+      return;
+    }
+    const id = 'f_' + fid, d = data.drops[fr.drop];
+    const cur = S.repairs[id];
+    const base = {
+      id, src: 'field', fieldId: fid, drop: d ? d.num : String(fr.drop || ''), unit: unitOf(fr) || (cur && cur.unit) || '',
+      stack: fr.stack || '', floor: fr.floor || '', num: fr.num || '', sub: fr.sub || '', item: fr.item || '', where: fr.where || '',
+      notes: fr.notes || '', prev: !!fr.prev, st: fr.st || {}, fieldQty: fr.qty || '',
+    };
+    if (cur) { Object.assign(cur, base); updated++; }
+    else { S.repairs[id] = { ...base, type: '', pos: null, shape: null, dims: fr.qty ? { L: '' } : {}, photos: { before: [], during: [], after: [] }, created: Date.now(), updated: Date.now() }; added++; }
+  });
+  S.settings.sync.lastAt = Date.now(); S.settings.sync.lastFrom = from;
+  save();
+  return { added, updated };
+}
+
+/** Reads the newest field app data from Drive, then from the tablet folder. */
+export async function pull() {
+  if (!on('sync') || !S.settings.sync.read) return null;
+  const errs = [];
+  const d = S.settings.drive;
+  if (d.root && (d.root.account || d.active)) {
+    try {
+      const f = await N.driveReadNewest(d.root.account || d.active, d.root.id, SYNC_FOLDER, 'La Palma sync');
+      if (f && f.text) return { ...ingest(normalize(f.text), 'Drive: ' + f.name), name: f.name };
+    } catch (e) { errs.push('Drive: ' + e.message); }
+  }
+  if (S.settings.sync.backupTree) {
+    try {
+      const f = await N.folderReadNewest(S.settings.sync.backupTree, 'La Palma backup');
+      if (f && f.text) return { ...ingest(normalize(f.text), 'Tablet: ' + f.name), name: f.name };
+    } catch (e) { errs.push('Tablet folder: ' + e.message); }
+  }
+  if (errs.length) throw new Error(errs.join(' · '));
+  return null;
+}
+
+/** Repairs made or measured here, in the field app's shape, for it to pick up. */
+export function exportPayload() {
+  const fieldDropId = num => { const f = S.field && S.field.drops || {}; const e = Object.entries(f).find(([, d]) => d.num === String(num).toUpperCase()); return e ? e[0] : String(num); };
+  const out = {};
+  Object.values(S.repairs).forEach(r => {
+    if (r.deleted) return;
+    const key = r.src === 'field' ? r.fieldId : 'tab_' + r.id;
+    out[key] = {
+      drop: fieldDropId(r.drop), num: r.num, sub: r.sub || '', stack: r.stack || '', floor: r.floor || '', item: r.item || '',
+      qty: r.qty || r.fieldQty || '', where: [r.where, r.pos ? r.pos.s : ''].filter(Boolean).join(' · '), notes: r.notes || '', prev: !!r.prev,
+      st: r.st || {}, size: r.dims || {}, type: r.type || '', fromTablet: r.src !== 'field',
+    };
+  });
+  return { app: 'Frame Grabber', exported: new Date().toISOString(), stages: stagesList().map(s => s[1]), repairs: out };
+}
+
+let pushTimer = null;
+/** Queues the repairs file for Drive (a few seconds after the last change). */
+export function pushSoon() {
+  if (!on('sync') || !S.settings.sync.write || !S.settings.drive.root) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(async () => {
+    try {
+      const rel = await N.writeText('sync/Frame Grabber repairs.json', JSON.stringify(exportPayload()));
+      await queueDrive(rel, 'Frame Grabber repairs.json', 'application/json', [SYNC_FOLDER]);
+    } catch (e) { console.warn('sync push', e); }
+  }, 8000);
+}

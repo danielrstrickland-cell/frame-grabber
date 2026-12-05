@@ -20,15 +20,27 @@
 <main>
   <!-- BUILDING -->
   <section id="v-building" class="view">
-    <div id="b3d"></div>
-    <aside id="b-panel">
-      <div class="row wrap">
-        <button id="b-setup">Set stacks</button>
-        <button id="b-qr">Print QR cards</button>
+    <div id="b-wrap">
+      <div id="b3d"></div>
+      <div id="b-bar" class="b-bar"></div>
+      <div id="b-close" hidden>
+        <div id="uv3d"></div>
+        <div class="b-bar" id="uv-bar"></div>
+        <p id="uv-hint" class="uv-hint"></p>
       </div>
-      <p class="hint" id="b-hint">Tap a balcony to open that unit. Drag to turn the building, pinch to zoom.</p>
+    </div>
+    <aside id="b-panel">
+      <div class="row wrap" id="b-tools">
+        <button id="b-setup">Set stacks</button>
+        <button id="b-stagebtn">Stages</button>
+        <button id="b-qr">QR cards</button>
+        <button id="b-reset">Reset view</button>
+      </div>
+      <div class="bar tight"><input id="b-find" type="text" inputmode="numeric" placeholder="Find a unit, like 406" class="grow"><button id="b-go">Go</button></div>
+      <p class="hint" id="b-hint">Tap a unit to fly to it. Tap it again for the close-up.</p>
       <div id="b-unit"></div>
-      <div class="legend"><span><i class="lg done"></i>done</span><span><i class="lg progress"></i>in progress</span><span><i class="lg none"></i>not started</span><span><i class="lg unknown"></i>stack not set</span></div>
+      <div id="b-cards"></div>
+      <div class="legend" id="b-legend"></div>
     </aside>
   </section>
 

@@ -10,6 +10,7 @@ import android.util.Base64;
 import android.webkit.JavascriptInterface;
 import android.widget.Toast;
 
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -351,6 +352,135 @@ public class Bridge {
         for (Saf.Entry e : Saf.children(cr(), tree, DocumentsContract.getDocumentId(parent)))
             if (name.equals(e.name)) return e.uri;
         return null;
+    }
+
+    // ---------- repairs, as-builts, field app sync ----------
+    /** A photo for a repair, from the camera or the gallery, copied into the app at {rel}. Returns {rel, w, h} or null if cancelled. */
+    @JavascriptInterface public void pickImage(String cb, String rel, boolean camera) {
+        act.runOnUiThread(() -> {
+            try {
+                final File out = new File(files(), rel);
+                if (!out.getCanonicalPath().startsWith(files().getCanonicalPath())) throw new Exception("bad path");
+                if (camera) {
+                    android.content.ContentValues cv = new android.content.ContentValues();
+                    cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "Repair_" + System.currentTimeMillis() + ".jpg");
+                    cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                    cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/La Palma repairs");
+                    final Uri target = cr().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                    if (target == null) throw new Exception("Could not make a place for the photo");
+                    Intent i = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                    i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, target);
+                    i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    act.startForResult(i, cb, (code, data) -> {
+                        if (code != android.app.Activity.RESULT_OK) { try { cr().delete(target, null, null); } catch (Exception ignored) {} return null; }
+                        io.execute(() -> copyImage(cb, target, out, rel));
+                        return "__async__";
+                    });
+                } else {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                    i.setType("image/*");
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    act.startForResult(i, cb, (code, data) -> {
+                        if (code != android.app.Activity.RESULT_OK || data == null || data.getData() == null) return null;
+                        final Uri src = data.getData();
+                        io.execute(() -> copyImage(cb, src, out, rel));
+                        return "__async__";
+                    });
+                }
+            } catch (Exception e) {
+                act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage())));
+            }
+        });
+    }
+
+    private void copyImage(String cb, Uri src, File out, String rel) {
+        try {
+            out.getParentFile().mkdirs();
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            try (java.io.InputStream in = cr().openInputStream(src)) { android.graphics.BitmapFactory.decodeStream(in, null, o); }
+            int sample = 1;
+            while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 2400) sample *= 2;
+            android.graphics.BitmapFactory.Options d = new android.graphics.BitmapFactory.Options();
+            d.inSampleSize = sample;
+            android.graphics.Bitmap b;
+            try (java.io.InputStream in = cr().openInputStream(src)) { b = android.graphics.BitmapFactory.decodeStream(in, null, d); }
+            if (b == null) throw new Exception("That isn't a photo the tablet can read");
+            int rot = 0;
+            try (java.io.InputStream in = cr().openInputStream(src)) {
+                if (in != null) {
+                    int ori = new android.media.ExifInterface(in).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1);
+                    rot = ori == 6 ? 90 : ori == 3 ? 180 : ori == 8 ? 270 : 0;
+                }
+            } catch (Exception ignored) {}
+            if (rot != 0) {
+                android.graphics.Matrix m = new android.graphics.Matrix();
+                m.postRotate(rot);
+                android.graphics.Bitmap r = android.graphics.Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+                if (r != b) { b.recycle(); b = r; }
+            }
+            try (FileOutputStream fos = new FileOutputStream(out)) { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, fos); }
+            JSONObject o2 = new JSONObject();
+            o2.put("rel", rel).put("w", b.getWidth()).put("h", b.getHeight());
+            b.recycle();
+            act.reply(cb, true, o2.toString());
+        } catch (Exception e) {
+            act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage())));
+        }
+    }
+
+    /** Saves text (CSV, JSON) into the app's files. */
+    @JavascriptInterface public void writeText(String cb, String rel, String text) {
+        bg(io, cb, () -> {
+            File f = new File(files(), rel);
+            if (!f.getCanonicalPath().startsWith(files().getCanonicalPath())) throw new Exception("bad path");
+            f.getParentFile().mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(f)) { fos.write(text.getBytes(StandardCharsets.UTF_8)); }
+            return rel;
+        });
+    }
+
+    @JavascriptInterface public void asBuiltPdf(String cb, String json) {
+        bg(io, cb, () -> "pdf/" + AsBuilt.report(files(), new JSONObject(json)).getName());
+    }
+
+    @JavascriptInterface public void elevationPdf(String cb, String json) {
+        bg(io, cb, () -> "pdf/" + AsBuilt.elevations(files(), new JSONObject(json)).getName());
+    }
+
+    /** Newest file named {prefix}... in {folder} under the Drive root: {name, modified, text}, or null. */
+    @JavascriptInterface public void driveReadNewest(String cb, String email, String root, String folder, String prefix) {
+        bg(io, cb, () -> {
+            String token = Drive.token(act, email);
+            String dir = Drive.find(token, root, folder, true);
+            if (dir == null) return null;
+            JSONObject f = Drive.newest(token, dir, prefix);
+            if (f == null) return null;
+            JSONObject o = new JSONObject();
+            o.put("name", f.optString("name")).put("modified", f.optString("modifiedTime")).put("text", Drive.download(token, f.getString("id")));
+            return o;
+        });
+    }
+
+    /** Newest "{prefix}*.json" in a tablet folder (and one level down): {name, modified, text}, or null. */
+    @JavascriptInterface public void folderReadNewest(String cb, String tree, String prefix) {
+        bg(io, cb, () -> {
+            Uri t = Uri.parse(tree);
+            Saf.Entry best = null;
+            List<Saf.Entry> top = Saf.children(cr(), t, DocumentsContract.getTreeDocumentId(t));
+            List<Saf.Entry> all = new java.util.ArrayList<>(top);
+            for (Saf.Entry e : top) if (e.isDir()) all.addAll(Saf.children(cr(), t, e.docId));
+            for (Saf.Entry e : all) {
+                if (e.isDir() || e.name == null || !e.name.startsWith(prefix) || !e.name.toLowerCase().endsWith(".json")) continue;
+                if (best == null || e.modified > best.modified) best = e;
+            }
+            if (best == null) return null;
+            try (java.io.InputStream in = cr().openInputStream(best.uri)) {
+                JSONObject o = new JSONObject();
+                o.put("name", best.name).put("modified", best.modified).put("text", in == null ? "" : new String(LocalServer.readAll(in), StandardCharsets.UTF_8));
+                return o;
+            }
+        });
     }
 
     // ---------- backup of the app's records ----------

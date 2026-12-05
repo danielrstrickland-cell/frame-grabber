@@ -1,4 +1,10 @@
-import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf } from './state.js';
+import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
+  FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
+import { newRepair, editRepair, repairRows } from './repairs.js';
+import { SURFACES } from './unitview.js';
+import { asBuilt, quantities, elevations } from './outputs.js';
+import * as planMod from './plan.js';
+import { pull, pushSoon } from './sync.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
 
@@ -20,8 +26,9 @@ const ui = {
     if (v === 'videos') renderVideos();
     if (v === 'settings') renderSettings();
   },
-  changed() { stats(); if (building) building.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); },
+  changed() { stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
   pickUnit, confirm: confirmBox,
+  modal: (h, f) => modal(h, f), closeModal: () => closeModal(),
 };
 document.querySelectorAll('#tabs [data-view]').forEach(b => b.addEventListener('click', () => ui.showView(b.dataset.view)));
 
@@ -58,6 +65,7 @@ function pickUnit(cur, cb) {
 
 window.__back = () => {
   if (!$('modal').hidden) { closeModal(); return true; }
+  if (closeup) { closeCloseup(); return true; }
   if (view === 'editor' && editor.back()) return true;
   if (view !== 'building') { ui.showView(view === 'editor' ? 'videos' : 'building'); return true; }
   return false;
@@ -72,25 +80,133 @@ function stats() {
 }
 
 // ---------- building ----------
+let viewMode = 'status', stageMode = false, closeup = null, wind = null;
 async function ensureBuilding() {
-  if (building) { building.refresh(); renderUnitCard(); return; }
+  if (building) { building.refresh(); renderUnitCard(); renderBar(); renderCards(); return; }
   try {
     const { createBuilding } = await import('./building.js');
     building = createBuilding($('b3d'), {
-      onPick: u => { selUnit = u; building.select(u); renderUnitCard(); },
-      onDrop: (drop) => editDrop(drop),
+      onPick: (u, d) => {
+        if (d && d.shot) { const s = S.shots[d.shot]; if (s) editor.openPhoto(s); return; }
+        if (selUnit === u && on('closeup')) { openCloseup(u, d && d.drop); return; }
+        selUnit = u; selDrop = d && d.drop; building.select(u); building.flyToUnit(u); renderUnitCard();
+      },
+      onDrop: drop => editDrop(drop),
+      onStage: drop => stageSheet(drop),
     });
+    building.onQuality(() => renderBar());
   } catch (e) {
-    $('b3d').innerHTML = '<p class="hint" style="padding:16px">3D view could not start on this device: ' + esc(e.message) + '</p>';
+    $('b3d').innerHTML = '<p class="hint" style="padding:16px;color:#fff">3D view could not start on this device: ' + esc(e.message) + '</p>';
   }
-  renderUnitCard();
+  renderUnitCard(); renderBar(); renderCards();
+}
+let selDrop = null;
+
+function renderBar() {
+  const views = [['status', 'Status', true], ['repairs', 'Repairs', on('repairs')], ['heat', 'Heat map', on('heat')], ['pins', 'Photo pins', on('pins')]].filter(v => v[2]);
+  if (!views.some(v => v[0] === viewMode)) viewMode = 'status';
+  const st = S.settings.model;
+  const q = building ? building.quality() : '';
+  $('b-bar').innerHTML = (views.length > 1 ? views.map(([k, l]) => `<button data-view="${k}" class="${viewMode === k ? 'on' : ''}">${l}</button>`).join('') : '')
+    + '<span class="sp"></span>'
+    + (on('styles') ? `<span class="seg">${[['realistic', 'Realistic'], ['clean', 'Clean'], ['night', 'Night']].map(([k, l]) => `<button data-style="${k}" class="${st.style === k ? 'on' : ''}">${l}</button>`).join('')}</span>
+      <select id="b-q" aria-label="Quality">${[['auto', 'Auto' + (st.quality === 'auto' && q ? ' · ' + q : '')], ['low', 'Low'], ['med', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']].map(([k, l]) => `<option value="${k}"${st.quality === k ? ' selected' : ''}>${l}</option>`).join('')}</select>` : '');
+  const L = {
+    status: '<span><i class="lg done"></i>done</span><span><i class="lg progress"></i>in progress</span><span><i class="lg none"></i>not started</span><span><i class="lg unknown"></i>stack not set</span>',
+    repairs: stagesList().map(([, n], i) => `<span><i class="lg" style="background:${stageColor(i, stagesList().length)}"></i>${esc(n)}</span>`).join('') + '<span><i class="lg" style="background:#d8d5ce"></i>no repairs</span><span class="small">A unit shows its least finished repair</span>',
+    heat: '<span><i class="lg" style="background:#f5d33b"></i>a few</span><span><i class="lg" style="background:#e8742a"></i>more</span><span><i class="lg" style="background:#c4271d"></i>8 or more callouts and repairs</span>',
+    pins: '<span><i class="lg" style="background:#378add"></i>saved photo</span><span><i class="lg" style="background:#f29a1f"></i>not saved yet</span><span class="small">Tap a pin to open the photo</span>',
+  };
+  $('b-legend').innerHTML = L[viewMode] + (on('stages') ? '<span><i class="lg" style="background:#ffd23f"></i>swing stage</span>' : '');
+}
+$('b-bar').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b || !building) return;
+  if (b.dataset.view) { viewMode = b.dataset.view; building.setView(viewMode); renderBar(); }
+  if (b.dataset.style) { S.settings.model.style = b.dataset.style; save(); building.setStyle(b.dataset.style); renderBar(); }
+});
+$('b-bar').addEventListener('change', e => {
+  if (e.target.id === 'b-q' && building) { S.settings.model.quality = e.target.value; save(); building.setQuality(e.target.value); renderBar(); }
+});
+
+function renderCards() {
+  const lim = S.settings.windLimit || 25;
+  let h = '';
+  if (on('wind')) {
+    const v = wind ? Math.max(wind.speed, wind.gust || 0) : 0, cls = !wind ? '' : v >= lim ? 'wind-bad' : v >= lim * .8 ? 'wind-warn' : 'wind-ok';
+    h += `<div class="bcard"><h4>Wind on the job</h4>${wind ? `<div class="big ${cls}">${Math.round(wind.speed)} mph <span class="small muted">${compass(wind.dir)}, gusts ${Math.round(wind.gust || 0)}</span></div>
+      <div class="small ${cls}">${v >= lim ? 'Over your ' + lim + ' mph limit for the stages' : v >= lim * .8 ? 'Close to your ' + lim + ' mph limit' : 'Under your ' + lim + ' mph limit'}</div><div class="small muted">At 33 ft · updated ${esc(fmtDate(wind.at))}</div>`
+      : '<div class="small muted">Checking the wind…</div>'}</div>`;
+  }
+  if (on('plan')) {
+    const isToday = S.plan.date === today(), ds = isToday ? (S.plan.drops || []).map(String) : [];
+    const units = ds.reduce((n, d) => n + ((S.stackMap[d] && S.stackMap[d].stacks.length) || 0) * FLOORS, 0);
+    h += `<div class="bcard"><h4>Today's plan</h4><div>${ds.length ? 'Drops ' + ds.map(esc).join(', ') + ' · ' + units + ' units' : 'No drops picked for today'}</div>
+      <div class="plan-drops">${Object.keys(S.stackMap).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).map(d => `<button data-plan="${esc(d)}" class="${ds.includes(d) ? 'on' : ''}">${esc(d)}</button>`).join('')}</div>
+      <div class="small muted">Picked drops get a swing stage on the model and count toward today.</div></div>`;
+  }
+  if (on('cutaway')) h += `<div class="bcard"><h4>Floors shown</h4><input type="range" id="b-cut" min="1" max="${FLOORS}" step="1" value="${cutFloor}"><div class="small">1 to ${cutFloor}${cutFloor < FLOORS ? ' · floors above hidden' : ''}</div></div>`;
+  if (on('replay')) {
+    const t0 = replayStart(), span = Math.max(1, Date.now() - t0);
+    h += `<div class="bcard"><h4>Replay progress</h4><input type="range" id="b-replay" min="0" max="100" step="1" value="${replayPct}"><div class="small">${replayPct >= 100 ? 'Today, live' : esc(fmtDay(t0 + span * replayPct / 100))}</div></div>`;
+  }
+  $('b-cards').innerHTML = h;
+}
+let cutFloor = FLOORS, replayPct = 100;
+const replayStart = () => Math.min(Date.now() - 864e5, ...Object.values(S.shots).map(s => s.takenAt || s.created), ...Object.values(S.videos).map(v => v.start || Date.now()), ...Object.values(S.units).map(m => m.doneAt || Date.now()));
+const compass = d => ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'][Math.round(((d || 0) % 360) / 22.5) % 16];
+$('b-cards').addEventListener('input', e => {
+  if (e.target.id === 'b-cut') { cutFloor = +e.target.value; if (building) building.setCutaway(cutFloor); e.target.nextElementSibling.textContent = `1 to ${cutFloor}${cutFloor < FLOORS ? ' · floors above hidden' : ''}`; }
+  if (e.target.id === 'b-replay') {
+    replayPct = +e.target.value; const t0 = replayStart(), at = t0 + (Date.now() - t0) * replayPct / 100;
+    if (building) building.setReplay(replayPct >= 100 ? null : at);
+    e.target.nextElementSibling.textContent = replayPct >= 100 ? 'Today, live' : fmtDay(at);
+  }
+});
+$('b-cards').addEventListener('click', e => {
+  const b = e.target.closest('[data-plan]'); if (!b) return;
+  const d = b.dataset.plan;
+  if (S.plan.date !== today()) S.plan = { date: today(), drops: [] };
+  const i = S.plan.drops.map(String).indexOf(d);
+  if (i >= 0) S.plan.drops.splice(i, 1); else S.plan.drops.push(d);
+  if (S.stageAt[d] && S.stageAt[d].on === false && i < 0) delete S.stageAt[d].on;
+  save(); renderCards(); if (building) building.refresh();
+});
+
+async function fetchWind() {
+  if (!on('wind')) return;
+  try {
+    const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=26.663&longitude=-80.037&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m&wind_speed_unit=mph&timezone=America%2FNew_York');
+    const j = await r.json(), c = j.current || {};
+    wind = { speed: c.wind_speed_10m || 0, dir: c.wind_direction_10m || 0, gust: c.wind_gusts_10m || 0, at: Date.now() };
+    if (building) building.setWind(wind);
+    if (view === 'building') renderCards();
+  } catch (e) { /* offline: try again next round */ }
+}
+setInterval(fetchWind, 10 * 60e3);
+
+function stageSheet(drop) {
+  const cur = S.stageAt[drop] || {}, hung = building ? null : null;
+  const planned = S.plan.date === today() && S.plan.drops.map(String).includes(String(drop));
+  const isOn = cur.on === false ? false : cur.on || planned;
+  modal(`<h3>Swing stage · Drop ${esc(drop)}</h3><p>${isOn ? 'A stage is hanging here' + (planned && !cur.on ? ' (from today’s plan)' : '') + '.' : 'No stage here right now.'} Pick the floor it’s at.</p>
+    <div class="row wrap">${Array.from({ length: FLOORS }, (_, i) => FLOORS - i).map(f => `<button data-fl="${f}" class="${isOn && (cur.floor || FLOORS) === f ? 'on' : ''}">Floor ${f}</button>`).join('')}</div>
+    <div class="bar"><span class="grow"></span>${isOn ? '<button class="danger" data-off>Take it down</button>' : ''}<button data-x>Close</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) { closeModal(); return; }
+    if ('off' in b.dataset) S.stageAt[drop] = { on: false };
+    if (b.dataset.fl) S.stageAt[drop] = { on: true, floor: +b.dataset.fl };
+    closeModal(); save(); if (building) building.refresh();
+  });
 }
 
 function editDrop(drop) {
   const cur = S.stackMap[drop];
+  const types = S.settings.balconyTypes;
+  const bt = S.settings.dropBalcony[drop] || '';
   modal(`<h3>Drop ${esc(drop)}</h3><p>Which stack or stacks does this drop cover? Use a slash for two, like 8/9. Every floor in that column gets the unit numbers.</p>
     <div class="bar"><input id="dr-st" type="text" inputmode="numeric" value="${esc(cur ? cur.stacks.join('/') : '')}" placeholder="8/9" class="grow"></div>
     ${cur && cur.seeded ? '<p class="small">Filled in from your La Palma field app. Change it if it is off.</p>' : ''}
+    <div class="field"><label>Balconies on this drop</label><select id="dr-bt"><option value="">Default for the drop</option>${types.map(t => `<option value="${esc(t.id)}"${bt === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}<option value="window"${bt === 'window' ? ' selected' : ''}>No balconies (windows)</option></select></div>
     <div class="bar"><span class="grow"></span>${cur ? '<button data-clear class="danger">Clear</button>' : ''}<button data-x>Cancel</button><button class="go" data-ok>Save</button></div>`, e => {
     const b = e.target.closest('button'); if (!b) return;
     if ('x' in b.dataset) { closeModal(); return; }
@@ -98,6 +214,7 @@ function editDrop(drop) {
     if ('ok' in b.dataset) {
       const st = $('dr-st').value.split(/[\/,\s]+/).map(s => s.replace(/\D/g, '')).filter(Boolean).map(s => String(+s));
       if (st.length) S.stackMap[drop] = { stacks: st }; else delete S.stackMap[drop];
+      const v = $('dr-bt').value; if (v) S.settings.dropBalcony[drop] = v; else delete S.settings.dropBalcony[drop];
     }
     closeModal(); save(); ui.changed();
   });
@@ -105,35 +222,129 @@ function editDrop(drop) {
 }
 
 $('b-setup').addEventListener('click', () => {
-  setupMode = !setupMode;
-  $('b-setup').classList.toggle('on', setupMode);
-  $('b-hint').textContent = setupMode ? 'Setup: tap any column of balconies to set which stack it is. Drop numbers show over the roof.' : 'Tap a balcony to open that unit. Drag to turn the building, pinch to zoom.';
-  if (building) building.setup(setupMode);
+  setupMode = !setupMode; stageMode = false;
+  $('b-setup').classList.toggle('on', setupMode); $('b-stagebtn').classList.remove('on');
+  $('b-hint').textContent = setupMode ? 'Setup: tap any column of balconies to set which stack it is and its balcony type. Drop numbers show over the roof.' : 'Tap a unit to fly to it. Tap it again for the close-up.';
+  if (building) { building.stageMode(false); building.setup(setupMode); }
 });
+$('b-stagebtn').addEventListener('click', () => {
+  if (!on('stages')) { ui.toast('Swing stages are switched off in Settings'); return; }
+  stageMode = !stageMode; setupMode = false;
+  $('b-stagebtn').classList.toggle('on', stageMode); $('b-setup').classList.remove('on');
+  $('b-hint').textContent = stageMode ? 'Stages: tap a drop number over the roof to hang, move or take down a stage.' : 'Tap a unit to fly to it. Tap it again for the close-up.';
+  if (building) { building.setup(false); building.stageMode(stageMode); }
+});
+$('b-reset').addEventListener('click', () => { if (closeup) closeCloseup(); if (building) building.resetView(); });
 $('b-qr').addEventListener('click', async () => {
   const units = knownUnits();
   if (!units.length) { ui.toast('Set at least one stack first'); return; }
   try { await N.qrSheet(units, true); } catch (e) { ui.toast('Could not make the cards: ' + e.message); }
 });
+const findUnit = () => {
+  const u = $('b-find').value.replace(/\D/g, ''); if (!u) return;
+  if (!building || !building.flyToUnit(u)) { ui.toast('Unit ' + u + ' isn’t on the model. Check the stack is set.'); return; }
+  selUnit = u; selDrop = null; building.select(u); renderUnitCard(); $('b-find').blur();
+};
+$('b-go').addEventListener('click', findUnit);
+$('b-find').addEventListener('keydown', e => { if (e.key === 'Enter') findUnit(); });
+
+// ---------- unit close-up ----------
+async function openCloseup(u, drop) {
+  drop = drop || dropsForUnit(u)[0];
+  if (closeup) closeCloseup();
+  const { createUnitView } = await import('./unitview.js');
+  $('b-close').hidden = false;
+  const w = (() => { const { dropWall } = planMod; const ww = drop && dropWall(drop); const n = drop && S.stackMap[drop] ? S.stackMap[drop].stacks.length : 1; return ww ? ww.len / n : 14; })();
+  closeup = createUnitView($('uv3d'), {
+    unit: u, balcony: balconyFor(u, drop), unitWidth: w,
+    onPick: ev => {
+      if (ev.repair) { editRepair(ui, ev.repair); return; }
+      if (ev.place) {
+        if (!on('repairs')) return;
+        const r = newRepair({ unit: u, drop, pos: ev.place }); save();
+        $('uv-hint').textContent = ''; uvBar(u, drop);
+        editRepair(ui, r.id, { fresh: true }); closeup.refresh(); return;
+      }
+      if (ev.surface) $('uv-hint').textContent = SURFACES[ev.surface] + (on('repairs') ? '. Tap "+ Repair" first to pin a repair here.' : '');
+    },
+  });
+  closeup.unit = u; closeup.drop = drop;
+  uvBar(u, drop);
+  $('uv-hint').textContent = 'Drag to turn, pinch to zoom. Floor, Soffit and Walls jump to a view.';
+}
+function uvBar(u, drop) {
+  const b = balconyFor(u, drop);
+  $('uv-bar').innerHTML = `<button data-uv="back">‹ Building</button><span class="seg">${[['free', 'Free look'], ['floor', 'Floor'], ['soffit', 'Soffit'], ['walls', 'Walls'], ['inside', 'From inside']].filter(([k]) => b || k === 'free' || k === 'walls').map(([k, l]) => `<button data-uv="${k}" class="${closeup && closeup.preset() === k ? 'on' : ''}">${l}</button>`).join('')}</span>
+    <span class="sp"></span><button data-uv="type">${esc(b ? b.name : 'Windows')}</button>${on('repairs') ? '<button data-uv="add" class="on">+ Repair</button>' : ''}`;
+}
+$('uv-bar').addEventListener('click', e => {
+  const b = e.target.closest('[data-uv]'); if (!b || !closeup) return;
+  const k = b.dataset.uv;
+  if (k === 'back') { closeCloseup(); return; }
+  if (k === 'add') { closeup.placing(true); $('uv-hint').textContent = 'Tap the spot on the balcony where the repair is.'; return; }
+  if (k === 'type') { balconySheet(closeup.unit, closeup.drop); return; }
+  closeup.setPreset(k); uvBar(closeup.unit, closeup.drop);
+});
+function closeCloseup() { if (!closeup) return; closeup.dispose(); closeup = null; $('b-close').hidden = true; $('uv-bar').innerHTML = ''; }
+
+function balconySheet(u, drop) {
+  const m = unitMeta(u), types = S.settings.balconyTypes, cur = m.custom ? 'custom' : m.balcony || '';
+  const c = m.custom || { ...(balconyFor(u, drop) || types[0] || {}) };
+  modal(`<h3>Balcony for Unit ${esc(u)}</h3><p>Use one of the standard types, or give this unit its own sizes.</p>
+    <div class="row wrap">${types.map(t => `<button data-bt="${esc(t.id)}" class="${cur === t.id ? 'on' : ''}">${esc(t.name)}</button>`).join('')}<button data-bt="" class="${!cur ? 'on' : ''}">Drop default</button><button data-bt="window" class="${cur === 'window' ? 'on' : ''}">No balcony</button><button data-bt="custom" class="${cur === 'custom' ? 'on' : ''}">Custom</button></div>
+    <div id="bt-custom" ${cur === 'custom' ? '' : 'hidden'}>${balconyFields(c, 'cu')}</div>
+    <div class="bar"><span class="grow"></span><button data-x>Cancel</button><button class="go" data-ok>Save</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.bt != null) { document.querySelectorAll('[data-bt]').forEach(x => x.classList.toggle('on', x === b)); $('bt-custom').hidden = b.dataset.bt !== 'custom'; return; }
+    if ('x' in b.dataset) { closeModal(); return; }
+    if ('ok' in b.dataset) {
+      const sel = document.querySelector('[data-bt].on'); const v = sel ? sel.dataset.bt : '';
+      if (v === 'custom') { m.custom = readBalcony('cu', c); delete m.balcony; }
+      else { delete m.custom; if (v) m.balcony = v; else delete m.balcony; }
+      closeModal(); save(); ui.changed();
+      if (closeup && closeup.unit === u) openCloseup(u, closeup.drop);
+    }
+  });
+}
+function balconyFields(b, p) {
+  const f = (k, l, unit) => `<div class="field"><label for="${p}-${k}">${l}</label><input id="${p}-${k}" type="number" inputmode="decimal" step="0.1" value="${esc(b[k] == null ? '' : b[k])}" class="${b.guess ? 'guess' : ''}"></div>`;
+  return `<div class="btype">${f('width', 'Width ft')}${f('depth', 'Depth ft')}${f('rail', 'Rail and side wall height in')}${f('slab', 'Slab thickness in')}${f('sideThick', 'Side wall thickness in')}${f('sliders', 'Slider panels')}
+    <div class="field"><label for="${p}-sides">Sides</label><select id="${p}-sides">${[['both', 'Wall both sides'], ['left', 'Wall left only'], ['right', 'Wall right only'], ['rail', 'Railing all round']].map(([k, l]) => `<option value="${k}"${(b.sides || 'both') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
+    ${+b.rail && +b.rail < 42 ? '<p class="small" style="color:var(--warn)">Rail under 42 in: below the usual minimum</p>' : ''}`;
+}
+function readBalcony(p, base) {
+  const o = { ...base };
+  ['width', 'depth', 'rail', 'slab', 'sideThick', 'sliders'].forEach(k => { const el = $(p + '-' + k); if (el && el.value !== '') o[k] = +el.value; });
+  const s = $(p + '-sides'); if (s) o.sides = s.value;
+  delete o.guess; return o;
+}
 
 function renderUnitCard() {
   const box = $('b-unit');
   if (!selUnit) { box.innerHTML = ''; return; }
   const u = selUnit, st = unitStatus(u), shots = shotsFor(u), vids = videosFor(u);
   const clips = vids.reduce((n, v) => n + (v.clips || []).length, 0), calls = calloutsFor(u).length;
-  const meta = S.units[u] || {};
+  const meta = S.units[u] || {}, reps = on('repairs') ? repairsFor(u) : [];
+  const drop = selDrop || dropsForUnit(u)[0], b = balconyFor(u, drop), acc = meta.access || {};
   box.innerHTML = `<div class="unit-card">
     <h2>Unit ${esc(u)}</h2>
-    <div class="muted">Stack ${esc(stackOf(u))} · Floor ${esc(floorOf(u))}</div>
+    <div class="muted">Stack ${esc(stackOf(u))} · Floor ${esc(floorOf(u))}${drop ? ' · Drop ' + esc(drop) : ''} · ${esc(b ? b.name : 'Windows')}</div>
     <span class="st ${st}">${st === 'done' ? 'Done' : st === 'progress' ? 'In progress' : 'Not started'}</span>
     ${meta.doneNote ? `<div class="small muted">${esc(meta.doneNote)}</div>` : ''}
-    <div class="stats"><div><b>${vids.length}</b>videos</div><div><b>${shots.length}</b>photos</div><div><b>${clips}</b>clips</div><div><b>${calls}</b>callouts</div></div>
+    <div class="stats"><div><b>${vids.length}</b>videos</div><div><b>${shots.length}</b>photos</div><div><b>${clips}</b>clips</div><div><b>${on('repairs') ? reps.length : calls}</b>${on('repairs') ? 'repairs' : 'callouts'}</div></div>
+    ${on('access') && (acc.key || acc.pets || acc.call || acc.away || acc.note) ? `<div class="bcard"><h4>Access</h4>${[acc.key ? 'Key: ' + esc(acc.key) : '', acc.pets ? 'Pets' : '', acc.call ? 'Call first' : '', acc.away ? 'Resident away' : '', esc(acc.note || '')].filter(Boolean).join(' · ')}</div>` : ''}
     ${shots.length ? `<div class="thumbs">${shots.map(s => `<div class="t${s.saved ? '' : ' unsaved'}" data-shot="${esc(s.id)}"><img loading="lazy" src="${esc(fileUrl(s.final || s.raw, s.finalAt || 1))}" alt=""><span>${s.seq}</span></div>`).join('')}</div>` : ''}
+    ${reps.length ? `<div>${repairRows(reps)}</div>` : ''}
     <div class="actions">
+      ${on('closeup') ? '<button data-a="close" class="go">Close-up</button>' : ''}
+      ${on('repairs') ? '<button data-a="repair">+ Repair (no pin)</button>' : ''}
       <button data-a="videos">${vids.length ? 'Open its videos' : 'Find its videos'}</button>
-      <button data-a="pdf" class="go">Make PDF report</button>
+      <button data-a="pdf">Make PDF report</button>
       ${meta.pdf ? `<button data-a="openpdf">Open last PDF</button>` : ''}
+      ${on('asbuilt') && reps.length ? '<button data-a="asbuilt">As-built for this unit</button>' : ''}
       ${vids.length ? `<button data-a="zip">${meta.zippedAt ? 'Zip originals again' : 'Zip original videos'}</button>` : ''}
+      ${on('access') ? '<button data-a="access">Access notes</button>' : ''}
+      <button data-a="balc">Balcony type</button>
       <button data-a="done">${st === 'done' ? 'Mark not done' : 'Mark unit done'}</button>
     </div>
     ${meta.zippedAt ? `<p class="small muted">Originals zipped ${esc(fmtDate(meta.zippedAt))}${meta.zipWhere ? ' · ' + esc(meta.zipWhere) : ''}</p>` : ''}
@@ -143,14 +354,40 @@ function renderUnitCard() {
 $('b-unit').addEventListener('click', async e => {
   const t = e.target.closest('[data-shot]');
   if (t) { const s = S.shots[t.dataset.shot]; if (s) editor.openPhoto(s); return; }
+  const rr = e.target.closest('[data-repair]');
+  if (rr) { editRepair(ui, rr.dataset.repair); return; }
   const b = e.target.closest('[data-a]'); if (!b || !selUnit) return;
   const u = selUnit, a = b.dataset.a;
+  if (a === 'close') openCloseup(u, selDrop);
+  if (a === 'repair') { const r = newRepair({ unit: u, drop: selDrop || dropsForUnit(u)[0] }); save(); editRepair(ui, r.id, { fresh: true }); }
+  if (a === 'asbuilt') asBuilt(ui, { unit: u }).catch(x => ui.toast('Could not make it: ' + x.message));
+  if (a === 'access') accessSheet(u);
+  if (a === 'balc') balconySheet(u, selDrop || dropsForUnit(u)[0]);
   if (a === 'videos') { filterUnit = u; ui.showView('videos'); }
-  if (a === 'done') { const m = unitMeta(u); m.done = !m.done; if (!m.done) delete m.doneNote; save(); ui.changed(); }
+  if (a === 'done') { const m = unitMeta(u); m.done = !m.done; if (m.done) m.doneAt = Date.now(); else { delete m.doneNote; delete m.doneAt; } save(); ui.changed(); }
   if (a === 'openpdf') N.openFile(S.units[u].pdf, 'application/pdf');
   if (a === 'pdf') makePdf(u, b);
   if (a === 'zip') zipOriginals(u, b);
 });
+
+function accessSheet(u) {
+  const m = unitMeta(u), a = m.access || {};
+  const tg = (k, l) => `<div class="sw"><span>${l}</span><button class="tog${a[k] ? ' on' : ''}" data-t="${k}" aria-label="${l}"></button></div>`;
+  modal(`<h3>Access · Unit ${esc(u)}</h3>
+    <div class="field"><label for="ac-key">Key or code</label><input id="ac-key" value="${esc(a.key || '')}" placeholder="Front desk, lockbox 2214"></div>
+    ${tg('pets', 'Pets in the unit')}${tg('call', 'Call before going in')}${tg('away', 'Resident away')}
+    <div class="field"><label for="ac-note">Notes</label><textarea id="ac-note" rows="2">${esc(a.note || '')}</textarea></div>
+    <div class="bar"><span class="grow"></span><button data-x>Cancel</button><button class="go" data-ok>Save</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.t) { b.classList.toggle('on'); return; }
+    if ('x' in b.dataset) { closeModal(); return; }
+    if ('ok' in b.dataset) {
+      m.access = { key: $('ac-key').value.trim(), note: $('ac-note').value.trim() };
+      document.querySelectorAll('[data-t]').forEach(x => { if (x.classList.contains('on')) m.access[x.dataset.t] = true; });
+      closeModal(); save(); renderUnitCard();
+    }
+  });
+}
 
 const ZIP_MODES = { 'drive-unit': 'Drive, in the unit folder', 'drive-archive': 'Drive, in an Originals folder', 'sd': 'Tablet folder only' };
 async function zipOriginals(u, btn) {
@@ -193,6 +430,9 @@ async function makePdf(u, btn) {
       callouts: calloutsFor(u),
       clips: vids.flatMap(v => (v.clips || []).map((c, i) => ({ name: `Unit${u}_clip${i + 1}`, range: `${fmtTime(c.t0)} – ${fmtTime(c.t1)} of ${v.name}`, note: c.note || '' }))),
     };
+    if (on('modelpdf') && building) {
+      try { const url = building.snapshot(u); data.model = await N.saveImage('model/Unit' + u + '.jpg', url.split(',')[1]); } catch (x) { console.warn('snapshot', x); }
+    }
     const rel = await N.unitPdf(data);
     const m = unitMeta(u);
     m.pdf = rel; m.pdfAt = Date.now(); m.pdfExported = false;
@@ -351,69 +591,181 @@ $('vid-list').addEventListener('click', e => {
 });
 
 // ---------- settings ----------
+const openSecs = new Set(['fill']);
+function fillList() {
+  const st = S.settings, guess = st.balconyTypes.some(t => t.guess);
+  const balDrops = Object.keys(S.stackMap).filter(d => planMod.DROPS[d]);
+  return [
+    { ok: !guess, t: 'Balcony type sizes: width, depth, slab, rail and side walls', sec: 'balcony' },
+    { ok: Object.keys(st.dropBalcony).length >= Math.min(3, balDrops.length), t: 'Which drops have each balcony type', sec: 'balcony' },
+    { ok: !!st.filled.wind, t: 'Wind limit for the swing stages', sec: 'model' },
+    { ok: codesReady(), t: "Repair types and codes (sync the field app's bid items, or add your own)", sec: 'repairs' },
+    { ok: !!st.inspector, t: 'Your name for the reports', sec: 'job' },
+    { ok: !!st.drive.root, t: 'Google Drive folder', sec: 'drive' },
+    { ok: !on('sync') || !!st.sync.lastAt, t: 'Field app sync, run once', sec: 'drive' },
+  ];
+}
+const codesReady = () => !!((S.field && S.field.items && S.field.items.length) || (S.settings.codes && S.settings.codes.length));
+function sec(id, title, sub, body) {
+  return `<details class="sec" data-sec="${id}"${openSecs.has(id) ? ' open' : ''}><summary>${title}${sub ? `<small>${sub}</small>` : ''}</summary><div class="sec-body">${body}</div></details>`;
+}
 function renderSettings() {
   setTimeout(uploadPill, 0);
-  const st = S.settings, tog = (k, on) => `<button class="tog${on ? ' on' : ''}" data-stamp="${k}" aria-label="${k}"></button>`;
+  const st = S.settings, tog = (k, on2, attr = 'data-stamp') => `<button class="tog${on2 ? ' on' : ''}" ${attr}="${k}" aria-label="${k}"></button>`;
   const corners = { tl: 'Top left', tr: 'Top right', bl: 'Bottom left', br: 'Bottom right' };
-  $('settings').innerHTML = `
-  <div class="card"><h3>Report</h3>
+  const fl = fillList(), left = fl.filter(f => !f.ok).length;
+  const sy = st.sync, m = st.model;
+  const balDrops = Object.keys(S.stackMap).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const field = S.field;
+  const html = [];
+  html.push(`<div class="set-search"><input id="s-find" type="search" placeholder="Search settings: wind, balcony, Drive, stamp"></div>`);
+  if (left) html.push(sec('fill', 'Info to fill in', left + ' of ' + fl.length + ' left', `<div class="card fill-card"><ul>${fl.map(f => `<li class="${f.ok ? 'ok' : ''}">${esc(f.t)} ${f.ok ? '' : `<button class="chip" data-goto="${f.sec}">Fill in</button>`}</li>`).join('')}</ul></div>`));
+  html.push(sec('job', 'Job and report', '', `<div class="card">
     <div class="field"><label for="s-insp">Inspector name</label><input id="s-insp" placeholder="Your name, printed on each PDF" value="${esc(st.inspector)}"></div>
     <div class="field"><label for="s-co">Company</label><input id="s-co" value="${esc(st.company)}"></div>
-    <div class="field"><label for="s-addr">Address line</label><input id="s-addr" value="${esc(st.address)}"></div>
-  </div>
-  <div class="card"><h3>Where photos and PDFs go on the tablet</h3>
-    <p class="muted small">Saved as Stack N › Unit NNN inside this folder.</p>
-    <div class="bar"><span class="grow">${st.output ? esc(st.output.name) : '<span class="muted">Not set. Photos stay inside the app until you pick one.</span>'}</span><button id="s-out">${st.output ? 'Change' : 'Pick folder'}</button></div>
-  </div>
-  <div class="card"><h3>Google Drive</h3>
-    <p class="muted small">Saved photos, PDFs and zips go to Stack N › Unit NNN inside this Drive folder. Uploads wait for a connection and pick back up on their own.</p>
-    <div class="row wrap">${(st.drive.accounts || []).map(a => `<button class="chip${a === st.drive.active ? ' on' : ''}" data-acct="${esc(a)}">${esc(a)}</button>`).join('')}<button id="s-addacct">${st.drive.accounts.length ? 'Add account' : 'Sign in to Google'}</button></div>
-    <div class="bar"><span class="grow">${st.drive.root ? 'Folder: <b>' + esc(st.drive.root.name) + '</b> <span class="muted small">(' + esc(st.drive.root.account || '') + ')</span>' : '<span class="muted">No Drive folder picked yet</span>'}</span>${st.drive.active ? '<button id="s-droot">' + (st.drive.root ? 'Change folder' : 'Pick folder') + '</button>' : ''}</div>
-    <div class="sw"><span>Big files (zips) only on Wi-Fi</span><button class="tog${st.wifiOnly ? ' on' : ''}" id="s-wifi" aria-label="Wi-Fi only"></button></div>
-    <div class="bar"><span class="grow muted small" id="s-queue"></span><button id="s-retry">Retry uploads</button></div>
-  </div>
-  <div class="card"><h3>Speech from the videos</h3>
+    <div class="field"><label for="s-addr">Address line</label><input id="s-addr" value="${esc(st.address)}"></div></div>`));
+  html.push(sec('model', 'Building model', 'style, quality, sun, wind', `<div class="card"><h3>Look</h3>
+    <div class="row wrap">${[['realistic', 'Realistic'], ['clean', 'Clean model'], ['night', 'Night']].map(([k, l]) => `<button data-mstyle="${k}" class="${m.style === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="field"><label for="s-q">Quality</label><select id="s-q">${[['auto', 'Auto: as high as stays smooth'], ['low', 'Low: saves battery'], ['med', 'Medium'], ['high', 'High: shadows, moving water'], ['ultra', 'Ultra: sharpest shadows']].map(([k, l]) => `<option value="${k}"${m.quality === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
+    <div class="card"><h3>Sun</h3><div class="sw"><span>Shadows follow the real time of day</span>${tog('sunLive', m.sunLive, 'data-m')}</div>
+    ${m.sunLive ? '' : `<div class="field"><label for="s-hour">Sun at ${esc(m.sunHour)}:00</label><input id="s-hour" type="range" min="6" max="19" step="1" value="${esc(m.sunHour)}"></div>`}</div>
+    <div class="card"><h3>Wind limit for the stages</h3><p class="muted small">The wind card and arrow turn orange near this and red over it. Gusts count.</p>
+    <div class="field"><label for="s-wind">Limit in mph</label><input id="s-wind" type="number" min="5" max="60" step="1" value="${esc(st.windLimit)}"></div></div>`));
+  html.push(sec('balcony', 'Balcony types', st.balconyTypes.length + ' types', `<div class="card"><p class="muted small">Front railing, a knee wall on each side, the wall with sliders at the back. Grey numbers are guesses from the floor plan until you type over them. A single unit can get its own sizes from its card (Balcony type, Custom).</p>
+    ${st.balconyTypes.map(t => `<div class="bcard" data-btid="${esc(t.id)}"><div class="row"><input class="grow" id="bn-${esc(t.id)}" value="${esc(t.name)}" aria-label="Name"><button class="danger" data-btdel="${esc(t.id)}">Delete</button></div>${balconyFields(t, 'bt-' + t.id)}<div class="bar tight"><span class="grow small muted">${Object.values(st.dropBalcony).filter(v => v === t.id).length} drops · ${Object.values(S.units).filter(u => u.balcony === t.id).length} single units</span><button class="go" data-btsave="${esc(t.id)}">Save ${esc(t.name)}</button></div></div>`).join('')}
+    <div class="bar"><button data-btadd>Add a balcony type</button></div></div>
+    <div class="card"><h3>Drops and their balconies</h3><div class="btype">${balDrops.map(d => `<div class="field"><label for="db-${esc(d)}">Drop ${esc(d)}</label><select id="db-${esc(d)}" data-dropbal="${esc(d)}"><option value="">${planMod.DROPS[d] && BALC_DROPS.has(d) ? 'Balconies (default)' : 'Windows (default)'}</option>${st.balconyTypes.map(t => `<option value="${esc(t.id)}"${st.dropBalcony[d] === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}<option value="window"${st.dropBalcony[d] === 'window' ? ' selected' : ''}>Windows</option></select></div>`).join('')}</div></div>`));
+  html.push(sec('repairs', 'Repairs and as-builts', 'codes, stages, outputs', `<div class="card"><h3>Repair types</h3>
+    ${field && field.items && field.items.length ? `<p class="muted small">${field.items.length} bid items from the field app.</p><ul class="small">${field.items.map(i => `<li>${esc(i.name)}${i.unit ? ' (' + esc(i.unit) + ')' : ''}</li>`).join('')}</ul>` : '<p class="muted small">No bid items from the field app yet. Sync it below, or add your own types here.</p>'}
+    ${(st.codes || []).map((c, i) => `<div class="row"><span class="grow">${esc(c.code ? c.code + ' · ' : '')}${esc(c.name)} (${esc(c.unit)})</span><button class="danger" data-codedel="${i}">Remove</button></div>`).join('')}
+    <div class="btype"><div class="field"><label for="cd-code">Code</label><input id="cd-code" placeholder="C-2"></div><div class="field"><label for="cd-name">Name</label><input id="cd-name" placeholder="Concrete spall repair"></div>
+    <div class="field"><label for="cd-unit">Measured in</label><select id="cd-unit"><option>SF</option><option>LF</option><option>CF</option><option>EA</option></select></div></div>
+    <div class="bar tight"><button data-codeadd>Add type</button></div></div>
+    <div class="card"><h3>Stages</h3><p class="small">${stagesList().map(([, n], i) => `<span class="st" style="background:${stageColor(i, stagesList().length)};color:#fff">${esc(n)}</span>`).join(' ')}</p><p class="muted small">From the field app when synced, so both apps match.</p></div>
+    <div class="card"><h3>Make documents</h3>
+    <div class="field"><label for="s-adrop">Drop</label><select id="s-adrop"><option value="">All drops</option>${balDrops.map(d => `<option value="${esc(d)}">Drop ${esc(d)}</option>`).join('')}</select></div>
+    <div class="row wrap">${on('asbuilt') ? '<button data-out="asbuilt">As-built PDF</button>' : ''}${on('quantities') ? '<button data-out="qty">Quantities sheet</button>' : ''}${on('elevations') ? '<button data-out="elev">Elevation drawings</button>' : ''}</div>
+    <p class="muted small">Saved to the As-builts folder on the tablet and in Drive.</p>
+    <div class="field"><label>Elevation format</label><div class="row wrap">${[['scale', '11x17 to scale'], ['fit', 'Letter, fit'], ['both', 'Ask each time']].map(([k, l]) => `<button data-elev="${k}" class="${st.elevMode === k ? 'on' : ''}">${l}</button>`).join('')}</div></div></div>`));
+  html.push(sec('videos', 'Videos and markup', 'speech, stamp, grouping, QR', `<div class="card"><h3>Speech from the videos</h3>
     <p class="muted small">Turns what you say in a video into the photo's note, and picks up "unit four oh six" at the start of a clip. Runs on the tablet, offline, after a one-time 40 MB download.</p>
-    ${N.speechReady() ? '<p><b>Ready</b></p>' : '<button id="s-speech">Download speech model</button> <span class="muted small" id="s-speech-pct"></span>'}
-  </div>
-  <div class="card"><h3>Original videos zip</h3>
-    <p class="muted small">Where "Zip original videos" on a unit puts the zip. A copy also stays in the tablet folder when one is set.</p>
-    <div class="row wrap">${Object.entries(ZIP_MODES).map(([k, l]) => `<button data-zip="${k}" class="${(st.zipMode || 'drive-unit') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-  </div>
-  <div class="card"><h3>Stamp on photos and clips</h3>
+    ${N.speechReady() ? '<p><b>Ready</b></p>' : '<button id="s-speech">Download speech model</button> <span class="muted small" id="s-speech-pct"></span>'}</div>
+    <div class="card"><h3>Stamp on photos and clips</h3>
     <div class="sw"><span>Date and time</span>${tog('date', st.stamp.date)}</div>
     <div class="sw"><span>Unit number</span>${tog('unit', st.stamp.unit)}</div>
     <div class="sw"><span>Stack</span>${tog('stack', st.stamp.stack)}</div>
     <div class="sw"><span>GPS (when the video has it)</span>${tog('gps', st.stamp.gps)}</div>
     <div class="sw"><span>DR watermark</span>${tog('logo', st.stamp.logo)}</div>
     <p class="muted small">Watermark corner</p>
-    <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-  </div>
-  <div class="card"><h3>Grouping</h3>
-    <div class="field"><label for="s-gap">Clips shot within this many minutes count as the same unit</label><input id="s-gap" type="number" min="1" max="120" value="${esc(st.groupGapMin)}"></div>
-  </div>
-  <div class="card"><h3>QR unit cards</h3>
-    <p class="muted small">Hold one up to the camera for a second at the start of each video.</p>
-    <button id="s-qr">Print QR cards for every known unit</button>
-  </div>
-  <div class="card"><h3>Backup</h3>
-    <p class="muted small">Your tags, markups and notes are copied to “Frame Grabber backup” in the tablet folder every couple of minutes.</p>
-    ${S.settings.output ? '<button id="s-restore">Restore from that backup</button>' : '<p class="muted small">Pick a tablet folder above to turn this on.</p>'}
-  </div>
-  <div class="card"><h3>About</h3><p class="muted small">Frame Grabber ${esc(nativeInfo().version || '')}${isTablet ? '' : ' (browser preview)'}</p></div>`;
+    <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="card"><h3>Grouping</h3><div class="field"><label for="s-gap">Clips shot within this many minutes count as the same unit</label><input id="s-gap" type="number" min="1" max="120" value="${esc(st.groupGapMin)}"></div></div>
+    <div class="card"><h3>QR unit cards</h3><p class="muted small">Hold one up to the camera for a second at the start of each video.</p><button id="s-qr">Print QR cards for every known unit</button></div>
+    <div class="card"><h3>Original videos zip</h3><p class="muted small">Where "Zip original videos" on a unit puts the zip. A copy also stays in the tablet folder when one is set.</p>
+    <div class="row wrap">${Object.entries(ZIP_MODES).map(([k, l]) => `<button data-zip="${k}" class="${(st.zipMode || 'drive-unit') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`));
+  html.push(sec('reports', 'Reports and PDFs', 'tablet folder', `<div class="card"><h3>Where photos and PDFs go on the tablet</h3>
+    <p class="muted small">Saved as Stack N › Unit NNN inside this folder; as-builts in As-builts.</p>
+    <div class="bar"><span class="grow">${st.output ? esc(st.output.name) : '<span class="muted">Not set. Photos stay inside the app until you pick one.</span>'}</span><button id="s-out">${st.output ? 'Change' : 'Pick folder'}</button></div></div>`));
+  html.push(sec('drive', 'Drive and field app sync', '', `<div class="card"><h3>Google Drive</h3>
+    <p class="muted small">Saved photos, PDFs and zips go to Stack N › Unit NNN inside this Drive folder. Uploads wait for a connection and pick back up on their own.</p>
+    <div class="row wrap">${(st.drive.accounts || []).map(a => `<button class="chip${a === st.drive.active ? ' on' : ''}" data-acct="${esc(a)}">${esc(a)}</button>`).join('')}<button id="s-addacct">${st.drive.accounts.length ? 'Add account' : 'Sign in to Google'}</button></div>
+    <div class="bar"><span class="grow">${st.drive.root ? 'Folder: <b>' + esc(st.drive.root.name) + '</b> <span class="muted small">(' + esc(st.drive.root.account || '') + ')</span>' : '<span class="muted">No Drive folder picked yet</span>'}</span>${st.drive.active ? '<button id="s-droot">' + (st.drive.root ? 'Change folder' : 'Pick folder') + '</button>' : ''}</div>
+    <div class="sw"><span>Big files (zips) only on Wi-Fi</span><button class="tog${st.wifiOnly ? ' on' : ''}" id="s-wifi" aria-label="Wi-Fi only"></button></div>
+    <div class="bar"><span class="grow muted small" id="s-queue"></span><button id="s-retry">Retry uploads</button></div></div>
+    ${on('sync') ? `<div class="card"><h3>La Palma field app</h3>
+    <p class="muted small">The field app saves its repairs, drops and bid items to "App sync" in the Drive folder above; this app reads the newest. Its backup file in a tablet folder works too, offline.</p>
+    <div class="sw"><span>Read repairs, drops and bid items from the field app</span>${tog('read', sy.read, 'data-sync')}</div>
+    <div class="sw"><span>Send repairs made here back to the field app</span>${tog('write', sy.write, 'data-sync')}</div>
+    <div class="bar"><span class="grow">${sy.backupTree ? 'Backup folder: <b>' + esc(sy.backupName || 'picked') + '</b>' : '<span class="muted">No tablet backup folder (Downloads usually)</span>'}</span><button id="s-bfold">${sy.backupTree ? 'Change' : 'Pick folder'}</button></div>
+    <div class="bar"><span class="grow small muted">${sy.lastAt ? 'Last read ' + esc(fmtDate(sy.lastAt)) + ' · ' + esc(sy.lastFrom || '') : 'Not read yet'}</span><button class="go" id="s-syncnow">Sync now</button></div></div>` : ''}`));
+  const groups = {};
+  FEATURES.forEach(([k, l, g]) => (groups[g] = groups[g] || []).push([k, l]));
+  html.push(sec('features', 'Feature switches', 'turn off what you don’t use', `<div class="card"><p class="muted small">Switching a feature off hides it; its data stays, ready if you switch it back on.</p>
+    ${Object.entries(groups).map(([g, list]) => `<h3>${esc(g)}</h3>${list.map(([k, l]) => `<div class="sw"><span>${esc(l)}</span>${tog(k, on(k), 'data-feat')}</div>`).join('')}`).join('')}</div>`));
+  html.push(sec('backup', 'Backup and about', '', `<div class="card"><h3>Backup</h3>
+    <p class="muted small">Your tags, markups, repairs and notes are copied to “Frame Grabber backup” in the tablet folder every couple of minutes.</p>
+    ${st.output ? '<button id="s-restore">Restore from that backup</button>' : '<p class="muted small">Pick a tablet folder under Reports and PDFs to turn this on.</p>'}</div>
+    <div class="card"><h3>About</h3><p class="muted small">Frame Grabber ${esc(nativeInfo().version || '')}${isTablet ? '' : ' (browser preview)'}</p></div>`));
+  $('settings').innerHTML = html.join('');
+  const q = $('s-find'); if (q && lastFind) { q.value = lastFind; filterSettings(lastFind); }
 }
+const BALC_DROPS = new Set(['1', '2', '6', '9', '14', '20', '22', '23', '27', '32', '35']);
+let lastFind = '';
+function filterSettings(t) {
+  lastFind = t; const qq = t.trim().toLowerCase();
+  document.querySelectorAll('#settings details.sec').forEach(d => {
+    if (!qq) { d.hidden = false; d.querySelectorAll('.card').forEach(c => { c.hidden = false; }); return; }
+    let any = d.querySelector('summary').textContent.toLowerCase().includes(qq);
+    d.querySelectorAll('.sec-body > .card').forEach(c => { const hit = any || c.textContent.toLowerCase().includes(qq); c.hidden = !hit; any = any || hit; });
+    d.hidden = !any; if (any) d.open = true;
+  });
+}
+$('settings').addEventListener('input', e => { if (e.target.id === 's-find') filterSettings(e.target.value); });
+$('settings').addEventListener('toggle', e => { const d = e.target; if (d.dataset && d.dataset.sec) { if (d.open) openSecs.add(d.dataset.sec); else openSecs.delete(d.dataset.sec); } }, true);
 $('settings').addEventListener('change', e => {
   const id = e.target.id, v = e.target.value;
   if (id === 's-insp') S.settings.inspector = v.trim();
   if (id === 's-co') S.settings.company = v.trim();
   if (id === 's-addr') S.settings.address = v.trim();
   if (id === 's-gap') { S.settings.groupGapMin = Math.max(1, +v || 10); regroup(); }
+  if (id === 's-q') { S.settings.model.quality = v; if (building) building.setQuality(v); }
+  if (id === 's-hour') { S.settings.model.sunHour = +v; if (building) building.sunNow(); renderSettings(); }
+  if (id === 's-wind') { S.settings.windLimit = Math.max(5, +v || 25); S.settings.filled.wind = true; renderCards(); if (building && wind) building.setWind(wind); }
+  if (e.target.dataset.dropbal) { const d = e.target.dataset.dropbal; if (v) S.settings.dropBalcony[d] = v; else delete S.settings.dropBalcony[d]; if (building) building.refresh(); }
   save();
 });
 $('settings').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.goto) { openSecs.add(b.dataset.goto); renderSettings(); const d = document.querySelector(`[data-sec="${b.dataset.goto}"]`); if (d) d.scrollIntoView({ block: 'start' }); return; }
   if (b.dataset.stamp) { S.settings.stamp[b.dataset.stamp] = !S.settings.stamp[b.dataset.stamp]; save(); renderSettings(); }
   if (b.dataset.corner) { S.settings.wmCorner = b.dataset.corner; save(); renderSettings(); }
+  if (b.dataset.mstyle) { S.settings.model.style = b.dataset.mstyle; save(); if (building) building.setStyle(b.dataset.mstyle); renderSettings(); }
+  if (b.dataset.m === 'sunLive') { S.settings.model.sunLive = !S.settings.model.sunLive; save(); if (building) building.sunNow(); renderSettings(); }
+  if (b.dataset.feat) {
+    const k = b.dataset.feat; S.settings.features[k] = !on(k); save(); renderSettings();
+    if (building) { if (['styles', 'sun', 'surroundings'].includes(k)) building.setStyle(on('styles') ? S.settings.model.style : 'realistic'); building.refresh(); }
+    if (k === 'wind' && on('wind')) fetchWind();
+  }
+  if (b.dataset.sync) { S.settings.sync[b.dataset.sync] = !S.settings.sync[b.dataset.sync]; save(); renderSettings(); if (b.dataset.sync === 'write') pushSoon(); }
+  if (b.id === 's-bfold') {
+    try { const tree = await N.pickFolder('backup'); if (!tree) return; let name = tree; try { name = await N.folderName(tree); } catch (x) {} S.settings.sync.backupTree = tree; S.settings.sync.backupName = name; save(); renderSettings(); } catch (x) { ui.toast(x.message); }
+  }
+  if (b.id === 's-syncnow') syncNow(true);
+  if (b.dataset.btsave) {
+    const t = S.settings.balconyTypes.find(x => x.id === b.dataset.btsave); if (!t) return;
+    Object.assign(t, readBalcony('bt-' + t.id, t)); delete t.guess;
+    const nm = $('bn-' + t.id); if (nm && nm.value.trim()) t.name = nm.value.trim();
+    save(); renderSettings(); if (building) building.refresh(); ui.toast(t.name + ' saved');
+  }
+  if ('btadd' in b.dataset) {
+    const used = new Set(S.settings.balconyTypes.map(t => t.id)); let id = 'D'; for (const c of 'DEFGHIJKLMNOPQRSTUVWXYZ') { if (!used.has(c)) { id = c; break; } }
+    S.settings.balconyTypes.push({ id, name: 'Type ' + id, width: 14, depth: 6, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 2 });
+    save(); renderSettings();
+  }
+  if (b.dataset.btdel) {
+    const id = b.dataset.btdel;
+    confirmBox('Delete this balcony type?', 'Drops and units using it go back to their default.', 'Delete', () => {
+      S.settings.balconyTypes = S.settings.balconyTypes.filter(t => t.id !== id);
+      Object.keys(S.settings.dropBalcony).forEach(d => { if (S.settings.dropBalcony[d] === id) delete S.settings.dropBalcony[d]; });
+      Object.values(S.units).forEach(u => { if (u.balcony === id) delete u.balcony; });
+      save(); renderSettings(); if (building) building.refresh();
+    });
+  }
+  if ('codeadd' in b.dataset) {
+    const name = $('cd-name').value.trim(); if (!name) { ui.toast('Give the type a name'); return; }
+    const code = $('cd-code').value.trim();
+    (S.settings.codes = S.settings.codes || []).push({ id: 'own_' + (code || name).replace(/\W+/g, '_').toLowerCase() + '_' + Date.now().toString(36), code, name, unit: $('cd-unit').value });
+    save(); renderSettings();
+  }
+  if (b.dataset.codedel) { S.settings.codes.splice(+b.dataset.codedel, 1); save(); renderSettings(); }
+  if (b.dataset.elev) { S.settings.elevMode = b.dataset.elev; save(); renderSettings(); }
+  if (b.dataset.out) {
+    const d = $('s-adrop').value;
+    try {
+      if (b.dataset.out === 'asbuilt') await asBuilt(ui, d ? { drop: d } : {});
+      if (b.dataset.out === 'qty') await quantities(ui);
+      if (b.dataset.out === 'elev') await elevations(ui, d ? [d] : null);
+    } catch (x) { ui.toast('Could not make it: ' + x.message); }
+  }
   if (b.id === 's-qr') $('b-qr').click();
   if (b.dataset.zip) { S.settings.zipMode = b.dataset.zip; save(); renderSettings(); }
   if (b.id === 's-speech') {
@@ -437,7 +789,7 @@ $('settings').addEventListener('click', async e => {
       const raw = await N.readBackup(S.settings.output.tree);
       if (!raw) { ui.toast('No backup found in that folder'); return; }
       const obj = JSON.parse(raw);
-      confirmBox('Restore the backup?', `It has ${Object.keys(obj.videos || {}).length} videos and ${Object.keys(obj.shots || {}).length} photos. What's in the app now gets replaced.`, 'Restore', () => {
+      confirmBox('Restore the backup?', `It has ${Object.keys(obj.videos || {}).length} videos, ${Object.keys(obj.shots || {}).length} photos and ${Object.keys(obj.repairs || {}).length} repairs. What's in the app now gets replaced.`, 'Restore', () => {
         replaceState(obj); save(true); ui.toast('Restored'); renderSettings(); ui.changed();
       });
     } catch (x) { ui.toast('Could not read the backup: ' + x.message); }
@@ -450,6 +802,17 @@ $('settings').addEventListener('click', async e => {
     } catch (x) { ui.toast(x.message); }
   }
 });
+
+let syncing = false;
+async function syncNow(loud) {
+  if (syncing || !on('sync')) return; syncing = true;
+  try {
+    const r = await pull();
+    if (r) { if (loud || r.added) ui.toast(`Field app: ${r.added} new, ${r.updated} updated repairs`); ui.changed(); }
+    else if (loud) ui.toast('No field app sync file found yet. Turn on "Sync to Drive" in the field app, or pick its backup folder.');
+  } catch (x) { if (loud) ui.toast('Sync: ' + x.message); }
+  finally { syncing = false; if (view === 'settings') renderSettings(); }
+}
 
 async function driveBrowse(path) {
   const d = S.settings.drive, here = path[path.length - 1];
@@ -488,10 +851,11 @@ onNative('speech', p => { const el = $('s-speech-pct'); if (el) el.textContent =
 
 // ---------- start ----------
 const editor = createEditor(ui);
-onNative('resume', () => { if (S.settings.sources.length) rescan(true); });
+onNative('resume', () => { if (S.settings.sources.length) rescan(true); syncNow(false); fetchWind(); if (building) building.sunNow(); });
 onNative('pause', () => save(true));
 stats();
 ui.showView('building');
 uploadPill();
 N.setWifiOnly(S.settings.wifiOnly);
 if (S.settings.sources.length) setTimeout(() => rescan(true), 800);
+setTimeout(() => { fetchWind(); syncNow(false); }, 1500);

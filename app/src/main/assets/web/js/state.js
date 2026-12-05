@@ -12,6 +12,15 @@ const SEED_DONE = ['108', '109', '208', '209', '308', '309', '408', '409', '508'
 
 export const FLOORS = 6;
 
+// Field app's repair stages; the synced list replaces these.
+export const DEFAULT_STAGES = [['mark', 'Marked'], ['prep', 'Prepped'], ['insp', 'Eng. OK'], ['rep', 'Repaired'], ['fin', 'Final OK']];
+// Three standard balconies. Sizes are guesses from the floor plan until typed over (guess: true).
+export const DEFAULT_BALCONIES = [
+  { id: 'A', name: 'Type A', width: 14, depth: 6, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 2, guess: true },
+  { id: 'B', name: 'Type B', width: 18, depth: 7, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 3, guess: true },
+  { id: 'C', name: 'Type C', width: 11, depth: 5, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 2, guess: true },
+];
+
 function fresh() {
   const units = {};
   SEED_DONE.forEach(u => { units[u] = { done: true, doneNote: 'Pre-inspected before this app' }; });
@@ -31,7 +40,21 @@ function fresh() {
       groupGapMin: 10,
       color: '#e3262b',
       drive: { accounts: [], active: '', root: null },
+      features: {},
+      model: { style: 'realistic', quality: 'auto', sunLive: true, sunHour: 14 },
+      windLimit: 25,
+      sync: { read: true, write: false, backupTree: '', backupName: '', lastAt: 0, lastFrom: '' },
+      elevMode: 'both',
+      balconyTypes: DEFAULT_BALCONIES.map(b => ({ ...b })),
+      dropBalcony: {},
+      stages: DEFAULT_STAGES.map(s => s.slice()),
+      codes: [],
+      filled: {},
     },
+    repairs: {},
+    plan: { date: '', drops: [] },
+    stageAt: {},
+    field: null,
     stackMap: Object.fromEntries(Object.entries(SEED_STACKS).map(([d, s]) => [d, { stacks: s, seeded: true }])),
     units,
     videos: {},
@@ -53,7 +76,10 @@ export function loadState() {
         Object.entries(SEED_STACKS).forEach(([d, st]) => { const cur = s.stackMap[d]; if (!cur || cur.seeded) s.stackMap[d] = { stacks: st, seeded: true }; });
         s.mapV = MAP_VERSION;
       }
-      S = { ...f, ...s, settings: { ...f.settings, ...(s.settings || {}), stamp: { ...f.settings.stamp, ...((s.settings || {}).stamp || {}) }, drive: { ...f.settings.drive, ...((s.settings || {}).drive || {}) } } };
+      const ss = s.settings || {};
+      S = { ...f, ...s, settings: { ...f.settings, ...ss, stamp: { ...f.settings.stamp, ...(ss.stamp || {}) }, drive: { ...f.settings.drive, ...(ss.drive || {}) },
+        model: { ...f.settings.model, ...(ss.model || {}) }, sync: { ...f.settings.sync, ...(ss.sync || {}) } } };
+      ['repairs', 'stageAt'].forEach(k => { S[k] = S[k] || {}; });
     }
   } catch (e) { console.error('state', e); }
   return S;
@@ -163,4 +189,93 @@ export function regroup() {
       v.tagSrc = 'group';
     }
   });
+}
+
+
+// ---------- feature switches ----------
+export const FEATURES = [
+  ['styles', 'Model styles and quality', 'Building model'], ['sun', 'Live sun and shadows', 'Building model'],
+  ['surroundings', 'Ocean, road, palms, pool and neighbors', 'Building model'], ['stages', 'Swing stages on the model', 'Building model'],
+  ['wind', 'Wind for the stages', 'Building model'], ['heat', 'Damage heat map', 'Building model'], ['pins', 'Photo pins', 'Building model'],
+  ['replay', 'Progress replay', 'Building model'], ['cutaway', 'Floor cutaway', 'Building model'],
+  ['closeup', 'Unit close-up', 'Repairs and as-builts'], ['repairs', 'Repair tracking', 'Repairs and as-builts'],
+  ['measure', 'Measure on photo', 'Repairs and as-builts'], ['asbuilt', 'As-built PDF', 'Repairs and as-builts'],
+  ['quantities', 'Quantities sheet', 'Repairs and as-builts'], ['elevations', 'Elevation drawings', 'Repairs and as-builts'],
+  ['modelpdf', '3D view on unit reports', 'Reports and PDFs'], ['plan', "Today's plan", 'Job and report'],
+  ['access', 'Unit access notes', 'Job and report'], ['sync', 'Field app sync', 'Drive and field app sync'],
+];
+export const on = k => !(S.settings.features && S.settings.features[k] === false);
+
+// ---------- dates ----------
+export const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+
+// ---------- drops and balconies ----------
+export const unitPad = (floor, stack) => String(floor) + String(stack).padStart(2, '0');
+/** Drops whose wall is balconies on the plan; the rest are window walls. */
+export const BALCONY_DROPS = new Set(['1', '2', '6', '9', '14', '20', '22', '23', '27', '32', '35']);
+/** Every drop that carries this unit's stack (a stack can sit on several drops). */
+export function dropsForUnit(u) {
+  const st = stackOf(u);
+  return Object.entries(S.stackMap).filter(([, d]) => (d.stacks || []).includes(st)).map(([k]) => k);
+}
+export function balconyFor(u, drop) {
+  const m = S.units[u] || {};
+  if (m.custom) return { ...m.custom, id: 'custom', name: 'Custom' };
+  const types = S.settings.balconyTypes;
+  const tid = m.balcony || (drop && S.settings.dropBalcony[drop]) || (drop && !BALCONY_DROPS.has(String(drop)) ? 'window' : types[0] && types[0].id);
+  if (tid === 'window') return null;
+  return types.find(t => t.id === tid) || types[0] || null;
+}
+
+// ---------- repairs ----------
+export const stagesList = () => (S.settings.stages && S.settings.stages.length > 1 ? S.settings.stages : DEFAULT_STAGES);
+const STAGE_COLORS = ['#888780', '#e24b4a', '#f29a1f', '#378add', '#5aa02c'];
+export function stageColor(i, n) {
+  if (i < 0) return '#b9b6ae';
+  if (n === STAGE_COLORS.length) return STAGE_COLORS[i];
+  return STAGE_COLORS[Math.round(i * (STAGE_COLORS.length - 1) / Math.max(1, n - 1))];
+}
+/** Index of the latest stage reached, -1 when none. */
+export function stageIdx(r) {
+  let n = -1;
+  stagesList().forEach(([k], i) => { if (r.st && r.st[k]) n = i; });
+  return n;
+}
+export const stageName = r => { const i = stageIdx(r); return i < 0 ? 'Not started' : stagesList()[i][1]; };
+export const repairColor = r => stageColor(stageIdx(r), stagesList().length);
+export const repairsFor = u => Object.values(S.repairs).filter(r => r.unit === u && !r.deleted);
+export const repairsOnDrop = d => Object.values(S.repairs).filter(r => String(r.drop) === String(d) && !r.deleted);
+/** Repair codes: the field app's bid items when synced, then any added here. */
+export function codes() {
+  const f = (S.field && S.field.items) || [];
+  const own = S.settings.codes || [];
+  return f.concat(own.filter(c => !f.some(x => x.id === c.id)));
+}
+export const codeOf = id => codes().find(c => c.id === id) || null;
+/** Quantity in the code's unit, worked out from the measurements. */
+export function qtyFor(r) {
+  const c = codeOf(r.item), d = r.dims || {};
+  const L = +d.L || 0, W = +d.W || 0, D = +d.D || 0, n = +d.count || 0;
+  const u = String(c ? c.unit : '').toLowerCase();
+  if (/^(ea|each|count|no)/.test(u)) return n || null;
+  if (/lf|lin/.test(u)) return L || null;
+  if (/cf|cu|cy/.test(u)) { const cf = L * W * (D / 12); return cf ? (/cy/.test(u) ? cf / 27 : cf) : null; }
+  if (/sf|sq/.test(u)) return L && W ? L * W : null;
+  return L && W ? L * W : L || n || null;
+}
+export const round2 = n => Math.round(n * 100) / 100;
+export function sizeText(r) {
+  const d = r.dims || {}, parts = [];
+  if (+d.L) parts.push(d.L + ' ft' + (+d.W ? ' × ' + d.W + ' ft' : ''));
+  if (+d.D) parts.push(d.D + ' in deep');
+  if (+d.count) parts.push(d.count + ' each');
+  const L = +d.L || 0, W = +d.W || 0, D = +d.D || 0;
+  if (L && W) parts.push(round2(L * W) + ' sq ft');
+  if (L && W && D) parts.push(round2(L * W * D / 12) + ' cu ft');
+  return parts.join(' · ');
+}
+export function nextRepairNum(drop) {
+  let n = 0;
+  repairsOnDrop(drop).forEach(r => { n = Math.max(n, parseInt(r.num, 10) || 0); });
+  return String(n + 1);
 }

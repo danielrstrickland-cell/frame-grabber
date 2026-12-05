@@ -77,6 +77,12 @@ export const N = {
   transcribe: (uri, startMs, endMs) => call('transcribe', uri, startMs, endMs),
   exportClip: job => call('exportClip', JSON.stringify(job)),
   makeProxy: (uri, id) => call('makeProxy', uri, id),
+  pickImage: (rel, camera) => call('pickImage', rel, !!camera),
+  writeText: (rel, text) => call('writeText', rel, text),
+  asBuiltPdf: data => call('asBuiltPdf', JSON.stringify(data)),
+  elevationPdf: data => call('elevationPdf', JSON.stringify(data)),
+  driveReadNewest: (email, root, folder, prefix) => call('driveReadNewest', email || '', root, folder, prefix),
+  folderReadNewest: (tree, prefix) => call('folderReadNewest', tree, prefix),
 };
 let mockSpeech = false;
 const mockQueue = { waiting: 0, failed: 0, wifi: 0, done: 0 };
@@ -126,6 +132,18 @@ const mock = {
   scanTag(id, uri) { done(id, uri.endsWith('#0') ? { unit: '406', src: 'qr' } : uri.endsWith('#3') ? { unit: '409', src: 'ocr' } : {}, 300); },
   downloadSpeech(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('speech', { pct: p }), 200 * (i + 1))); setTimeout(() => { mockSpeech = true; window.__nativeCb(id, true, true); }, 900); },
   transcribe(id, uri, s, e) { done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
+  pickImage(id, rel) {
+    const c = document.createElement('canvas'); c.width = 1200; c.height = 900;
+    const g = c.getContext('2d'); g.fillStyle = '#b9b2a2'; g.fillRect(0, 0, 1200, 900);
+    g.fillStyle = '#7d7466'; g.beginPath(); g.ellipse(600, 450, 260, 150, 0.2, 0, 7); g.fill();
+    g.strokeStyle = '#ffd23f'; g.lineWidth = 10; g.beginPath(); g.moveTo(200, 780); g.lineTo(1000, 780); g.stroke();
+    mockFiles[rel] = c.toDataURL('image/jpeg', .85); done(id, { rel, w: 1200, h: 900 }, 200);
+  },
+  writeText(id, rel, text) { mockFiles[rel] = 'data:text/plain,' + encodeURIComponent(text); done(id, rel); },
+  asBuiltPdf(id) { done(id, 'pdf/AsBuilt.pdf', 300); },
+  elevationPdf(id) { done(id, 'pdf/Elevation.pdf', 300); },
+  driveReadNewest(id) { done(id, window.__mockSync || null, 200); },
+  folderReadNewest(id) { done(id, window.__mockSync || null, 200); },
   makeProxy(id, uri, vid) { [40, 90].forEach((p, i) => setTimeout(() => window.__nativeEvent('proxy', { id: vid, pct: p }), 300 * (i + 1))); done(id, { rel: 'demo.mp4' }, 900); },
   exportClip(id, job) { [30, 70].forEach((p, i) => setTimeout(() => window.__nativeEvent('clip', { pct: p }), 200 * (i + 1))); done(id, { rel: 'clips/' + JSON.parse(job).id + '.mp4', size: 1 }, 800); },
 };

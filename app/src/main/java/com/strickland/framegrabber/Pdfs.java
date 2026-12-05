@@ -33,7 +33,7 @@ public final class Pdfs {
 
     private static final int W = 612, H = 792, M = 40; // US Letter in points
 
-    private static TextPaint tp(float size, boolean bold, int color) {
+    static TextPaint tp(float size, boolean bold, int color) {
         TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         p.setTextSize(size);
         p.setColor(color);
@@ -42,7 +42,7 @@ public final class Pdfs {
     }
 
     /** Draws wrapped text and returns its height. */
-    private static float text(Canvas c, String s, TextPaint p, float x, float y, int width) {
+    static float text(Canvas c, String s, TextPaint p, float x, float y, int width) {
         if (s == null || s.isEmpty()) return 0;
         StaticLayout l = StaticLayout.Builder.obtain(s, 0, s.length(), p, width)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(0, 1.1f).build();
@@ -53,7 +53,7 @@ public final class Pdfs {
         return l.getHeight();
     }
 
-    private static Bitmap load(File f, int maxSide) {
+    static Bitmap load(File f, int maxSide) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeFile(f.getAbsolutePath(), o);
@@ -64,7 +64,7 @@ public final class Pdfs {
         return BitmapFactory.decodeFile(f.getAbsolutePath(), d);
     }
 
-    private static void header(Canvas c, String left, int pageNo) {
+    static void header(Canvas c, String left, int pageNo) {
         TextPaint small = tp(9, false, 0xFF555555);
         c.drawText(left, M, M, small);
         String pg = "p" + pageNo;
@@ -111,12 +111,24 @@ public final class Pdfs {
                 {"Inspector", j.optString("inspector")},
                 {"Photos / clips", j.optJSONArray("photos") == null ? "0" : j.optJSONArray("photos").length() + " / " + (j.optJSONArray("clips") == null ? 0 : j.optJSONArray("clips").length())},
         };
+        // 3D view of the building with this unit picked out, beside the details
+        File model = j.optString("model").isEmpty() ? null : new File(filesDir, j.optString("model"));
+        if (model != null && model.isFile()) {
+            Bitmap mb = load(model, 1200);
+            if (mb != null) {
+                float bw = 250, bh = Math.min(170, bw * mb.getHeight() / (float) mb.getWidth());
+                RectF dst = new RectF(W - M - bw, y - 12, W - M, y - 12 + bh);
+                c.drawBitmap(mb, new Rect(0, 0, mb.getWidth(), mb.getHeight()), dst, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+                mb.recycle();
+            }
+        }
         for (String[] r : rows) {
             c.drawText(r[0], M, y, mute);
             c.drawText(r[1], M + 110, y, ink);
             y += 16;
         }
         y += 16;
+        if (model != null && model.isFile()) y = Math.max(y, M + 50 + 30 + 18 + 190);
         c.drawText("Damage summary", M, y, inkB);
         y += 8;
         Paint thin = new Paint();

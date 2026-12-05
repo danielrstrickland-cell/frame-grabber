@@ -140,6 +140,25 @@ public final class Drive {
         return id;
     }
 
+    /** Newest file in {parent} whose name starts with {prefix}: {id, name, modifiedTime}, or null. */
+    static JSONObject newest(String token, String parent, String prefix) throws Exception {
+        String query = "'" + q(parent) + "' in parents and name contains '" + q(prefix) + "' and trashed=false and mimeType!='" + FOLDER + "'";
+        String url = "https://www.googleapis.com/drive/v3/files?pageSize=20&orderBy=modifiedTime%20desc&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=files(id,name,modifiedTime)&q="
+                + URLEncoder.encode(query, "UTF-8");
+        JSONArray f = send("GET", url, token, null).optJSONArray("files");
+        if (f == null) return null;
+        for (int i = 0; i < f.length(); i++) if (f.getJSONObject(i).optString("name").startsWith(prefix)) return f.getJSONObject(i);
+        return null;
+    }
+
+    /** A file's content as text. */
+    static String download(String token, String id) throws Exception {
+        HttpURLConnection c = open("GET", "https://www.googleapis.com/drive/v3/files/" + id + "?alt=media&supportsAllDrives=true", token);
+        int code = c.getResponseCode();
+        if (code >= 400) throw new HttpError(code, read(c.getErrorStream()));
+        return read(c.getInputStream());
+    }
+
     interface Progress { void on(long sent, long total); }
     interface Source { InputStream open() throws IOException; }
 

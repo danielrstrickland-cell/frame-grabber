@@ -1,0 +1,178 @@
+// Repair records: the editor sheet (code, stage, size, photos, notes) and measuring on a photo.
+import { S, save, uid, esc, today, on, codes, codeOf, stagesList, stageIdx, stageColor, qtyFor, round2, sizeText, nextRepairNum, stackOf, floorOf } from './state.js';
+import { N, fileUrl } from './native.js';
+import { SURFACES } from './unitview.js';
+
+export function newRepair({ unit, drop, pos }) {
+  const r = {
+    id: uid('r'), src: 'tab', unit: unit || '', drop: String(drop || ''), stack: unit ? stackOf(unit) : '', floor: unit ? floorOf(unit) : '',
+    num: nextRepairNum(drop), sub: '', item: '', type: '', pos: pos || null, shape: null, dims: {}, where: '', notes: '', prev: false,
+    st: { [stagesList()[0][0]]: { date: today() } }, photos: { before: [], during: [], after: [] }, created: Date.now(), updated: Date.now(),
+  };
+  S.repairs[r.id] = r;
+  return r;
+}
+
+const fmtQty = r => { const q = qtyFor(r), c = codeOf(r.item); return q ? round2(q) + ' ' + (c ? c.unit : '') : ''; };
+
+/** The editor sheet for one repair. ui: {modal, closeModal, toast, changed}. */
+export function editRepair(ui, id, { fresh } = {}) {
+  const r = S.repairs[id]; if (!r) return;
+  r.photos = r.photos || { before: [], during: [], after: [] };
+  r.dims = r.dims || {};
+  const ST = stagesList(), si = stageIdx(r);
+  const cs = codes();
+  const thumbs = k => (r.photos[k] || []).map((rel, i) => `<div class="rp-th"><img src="${esc(fileUrl(rel))}" alt="" data-view="${k}:${i}"><button class="rp-x" data-delph="${k}:${i}" aria-label="Remove">×</button></div>`).join('');
+  ui.modal(`<h3>Repair #${esc(r.num)}${esc(r.sub || '')} <span class="rp-st" style="background:${stageColor(si, ST.length)}">${esc(si < 0 ? 'Not started' : ST[si][1])}</span></h3>
+    <p>${esc(['Unit ' + (r.unit || '?'), r.drop ? 'Drop ' + r.drop : '', r.pos ? SURFACES[r.pos.s] || r.pos.s : ''].filter(Boolean).join(' · '))}${r.src === 'field' ? ' · from the field app' : ''}</p>
+    <div class="rp-grid">
+      <div class="field"><label>Repair type</label><select id="rp-item"><option value="">Other (type it below)</option>${cs.map(c => `<option value="${esc(c.id)}"${c.id === r.item ? ' selected' : ''}>${esc(c.name)}${c.unit ? ' (' + esc(c.unit) + ')' : ''}</option>`).join('')}</select></div>
+      <div class="field"><label>${r.item ? 'Note on the type' : 'Type'}</label><input id="rp-type" value="${esc(r.type || '')}" placeholder="Concrete spall"></div>
+      <div class="field"><label>Where on the unit</label><select id="rp-surf"><option value="">Not pinned</option>${Object.entries(SURFACES).map(([k, l]) => `<option value="${k}"${r.pos && r.pos.s === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
+      <div class="field"><label>Location note</label><input id="rp-where" value="${esc(r.where || '')}" placeholder="Left of center, by the drain"></div>
+    </div>
+    <div class="rp-stages">${ST.map(([k, nm], i) => `<button data-stage="${esc(k)}" class="${r.st && r.st[k] ? 'on' : ''}" style="--c:${stageColor(i, ST.length)}">${esc(nm)}<small>${r.st && r.st[k] ? esc(r.st[k].date || '') : 'tap when done'}</small></button>`).join('')}</div>
+    <div class="rp-dims">
+      <div class="field"><label>Length ft</label><input id="rp-L" type="number" inputmode="decimal" step="0.1" value="${esc(r.dims.L || '')}"></div>
+      <div class="field"><label>Width ft</label><input id="rp-W" type="number" inputmode="decimal" step="0.1" value="${esc(r.dims.W || '')}"></div>
+      <div class="field"><label>Depth in</label><input id="rp-D" type="number" inputmode="decimal" step="0.25" value="${esc(r.dims.D || '')}"></div>
+      <div class="field"><label>Count</label><input id="rp-n" type="number" inputmode="numeric" step="1" value="${esc(r.dims.count || '')}"></div>
+    </div>
+    <p class="rp-size" id="rp-size">${esc(sizeText(r) || 'Type the size, or measure it on a photo')}${fmtQty(r) ? ' · <b>' + esc(fmtQty(r)) + '</b> for the quantities' : ''}</p>
+    ${on('measure') ? '<div class="bar tight"><button data-measure>Measure on photo</button></div>' : ''}
+    <div class="rp-photos">${['before', 'during', 'after'].map(k => `<div><div class="rp-ph-h">${k[0].toUpperCase() + k.slice(1)}</div><div class="rp-ths">${thumbs(k)}</div>
+      <div class="row"><button data-cam="${k}" aria-label="Camera">Camera</button><button data-gal="${k}" aria-label="Gallery">Gallery</button></div></div>`).join('')}</div>
+    <div class="field"><label>Notes</label><textarea id="rp-notes" rows="2">${esc(r.notes || '')}</textarea></div>
+    <div class="sw"><span>Previous contractor's repair</span><button class="tog${r.prev ? ' on' : ''}" data-prev aria-label="Previous contractor"></button></div>
+    <div class="bar"><button class="danger" data-del>Delete</button><span class="grow"></span><button class="go" data-ok>Done</button></div>`, async e => {
+    const b = e.target.closest('button'); const img = e.target.closest('[data-view]');
+    if (img && !b) { const [k, i] = img.dataset.view.split(':'); N.openFile(r.photos[k][+i], 'image/jpeg'); return; }
+    if (!b) return;
+    collect();
+    if (b.dataset.stage) {
+      const k = b.dataset.stage;
+      r.st = r.st || {};
+      if (r.st[k]) delete r.st[k]; else r.st[k] = { date: today() };
+      touch(); editRepair(ui, id); return;
+    }
+    if ('prev' in b.dataset) { r.prev = !r.prev; touch(); editRepair(ui, id); return; }
+    if (b.dataset.cam || b.dataset.gal) {
+      const k = b.dataset.cam || b.dataset.gal;
+      try {
+        const got = await N.pickImage('repairs/' + r.id + '_' + k + '_' + Date.now().toString(36) + '.jpg', !!b.dataset.cam);
+        if (got && got.rel) { r.photos[k].push(got.rel); touch(); }
+      } catch (x) { ui.toast('No photo: ' + x.message); }
+      editRepair(ui, id); return;
+    }
+    if (b.dataset.delph) { const [k, i] = b.dataset.delph.split(':'); r.photos[k].splice(+i, 1); touch(); editRepair(ui, id); return; }
+    if ('measure' in b.dataset) { measureOnPhoto(ui, r, () => editRepair(ui, id)); return; }
+    if ('del' in b.dataset) {
+      ui.closeModal();
+      ui.confirm('Delete repair #' + r.num + '?', r.src === 'field' ? 'It stays in the field app; this only hides it here.' : 'Its photos and measurements go too.', 'Delete', () => {
+        if (r.src === 'field') r.deleted = true; else delete S.repairs[id];
+        save(); ui.changed();
+      });
+      return;
+    }
+    if ('ok' in b.dataset) { touch(); ui.closeModal(); ui.changed(); }
+  });
+  const live = () => { collect(); const el = document.getElementById('rp-size'); if (el) el.innerHTML = esc(sizeText(r) || 'Type the size, or measure it on a photo') + (fmtQty(r) ? ' · <b>' + esc(fmtQty(r)) + '</b> for the quantities' : ''); };
+  ['rp-L', 'rp-W', 'rp-D', 'rp-n', 'rp-item'].forEach(k => { const el = document.getElementById(k); if (el) el.addEventListener('input', live); });
+  function collect() {
+    const g = k => { const el = document.getElementById(k); return el ? el.value.trim() : null; };
+    if (g('rp-item') == null) return;
+    r.item = g('rp-item'); r.type = g('rp-type'); r.where = g('rp-where'); r.notes = g('rp-notes');
+    const s = g('rp-surf');
+    if (s && (!r.pos || r.pos.s !== s)) r.pos = { s, p: r.pos && r.pos.p || null };
+    if (!s) r.pos = r.pos && r.pos.p ? r.pos : null;
+    r.dims = { L: g('rp-L'), W: g('rp-W'), D: g('rp-D'), count: g('rp-n') };
+    Object.keys(r.dims).forEach(k => { if (!r.dims[k]) delete r.dims[k]; });
+    r.qty = qtyFor(r) ? round2(qtyFor(r)) : '';
+  }
+  function touch() { r.updated = Date.now(); save(); }
+  if (fresh) setTimeout(() => { const el = document.getElementById('rp-item'); if (el) el.focus(); }, 60);
+}
+
+/** Set a known length on a photo, then drag to measure lengths or a box. Fills the repair's length and width. */
+export function measureOnPhoto(ui, r, back) {
+  const all = ['before', 'during', 'after'].flatMap(k => (r.photos[k] || []).map(rel => ({ k, rel })));
+  if (!all.length) { ui.toast('Add a photo of the repair first, with a tape or something of known length in it'); back(); return; }
+  let pick = 0, mode = 'ref', ref = null, refFt = 0, lines = [], boxR = null, img = new Image(), drag = null;
+  const draw = () => {
+    const c = document.getElementById('mp-c'); if (!c || !img.width) return;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const sc = c.width / img.width;
+    const seg = (a, b, col, txt) => {
+      g.strokeStyle = col; g.lineWidth = 4; g.beginPath(); g.moveTo(a[0] * sc, a[1] * sc); g.lineTo(b[0] * sc, b[1] * sc); g.stroke();
+      [a, b].forEach(p => { g.fillStyle = col; g.beginPath(); g.arc(p[0] * sc, p[1] * sc, 7, 0, 7); g.fill(); });
+      if (txt) { g.font = '600 20px sans-serif'; g.fillStyle = '#000'; g.fillRect((a[0] + b[0]) / 2 * sc - 4, (a[1] + b[1]) / 2 * sc - 22, g.measureText(txt).width + 8, 26); g.fillStyle = '#fff'; g.fillText(txt, (a[0] + b[0]) / 2 * sc, (a[1] + b[1]) / 2 * sc - 3); }
+    };
+    const ftOf = (a, b) => ref && refFt ? Math.hypot(b[0] - a[0], b[1] - a[1]) / Math.hypot(ref[1][0] - ref[0][0], ref[1][1] - ref[0][1]) * refFt : 0;
+    if (ref) seg(ref[0], ref[1], '#ffd23f', refFt ? refFt + ' ft known' : 'known length');
+    lines.forEach(l => seg(l[0], l[1], '#e24b4a', ftOf(l[0], l[1]) ? round2(ftOf(l[0], l[1])) + ' ft' : ''));
+    if (boxR) {
+      const [a, b] = boxR; g.strokeStyle = '#378add'; g.lineWidth = 4; g.strokeRect(Math.min(a[0], b[0]) * sc, Math.min(a[1], b[1]) * sc, Math.abs(b[0] - a[0]) * sc, Math.abs(b[1] - a[1]) * sc);
+      const wf = ftOf([a[0], 0], [b[0], 0]), hf = ftOf([0, a[1]], [0, b[1]]);
+      if (wf) { g.font = '600 20px sans-serif'; g.fillStyle = '#000'; const t = round2(wf) + ' × ' + round2(hf) + ' ft'; g.fillRect(Math.min(a[0], b[0]) * sc, Math.min(a[1], b[1]) * sc - 28, g.measureText(t).width + 10, 26); g.fillStyle = '#fff'; g.fillText(t, Math.min(a[0], b[0]) * sc + 5, Math.min(a[1], b[1]) * sc - 8); }
+    }
+    const out = document.getElementById('mp-out');
+    if (out) {
+      const last = lines[lines.length - 1];
+      out.textContent = !ref ? 'Drag along something of known length: a tape, a rail post, a block.'
+        : !refFt ? 'Type the known length below.'
+        : boxR ? `Box ${round2(ftOf([boxR[0][0], 0], [boxR[1][0], 0]))} × ${round2(ftOf([0, boxR[0][1]], [0, boxR[1][1]]))} ft`
+        : last ? `Last line ${round2(ftOf(last[0], last[1]))} ft` : 'Now drag to measure a length, or switch to Box.';
+    }
+  };
+  const open = () => {
+    ui.modal(`<h3>Measure on photo</h3>
+      <div class="row wrap">${all.length > 1 ? all.map((a, i) => `<button data-ph="${i}" class="${i === pick ? 'on' : ''}">${a.k} ${i + 1}</button>`).join('') : ''}</div>
+      <div class="row wrap" style="margin:8px 0"><button data-mode="ref" class="${mode === 'ref' ? 'on' : ''}">Known length</button><button data-mode="line" class="${mode === 'line' ? 'on' : ''}">Length</button><button data-mode="box" class="${mode === 'box' ? 'on' : ''}">Box</button>
+        <input id="mp-ft" type="number" inputmode="decimal" step="0.01" placeholder="Known ft" style="width:120px" value="${refFt || ''}"><button data-in>in</button></div>
+      <canvas id="mp-c" style="width:100%;touch-action:none;border-radius:10px;background:#000"></canvas>
+      <p id="mp-out" class="muted"></p>
+      <div class="bar"><button data-clear>Clear</button><span class="grow"></span><button data-x>Cancel</button><button class="go" data-use>Use these</button></div>`, e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.ph != null) { pick = +b.dataset.ph; ref = null; refFt = 0; lines = []; boxR = null; open(); return; }
+      if (b.dataset.mode) { mode = b.dataset.mode; document.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', x === b)); return; }
+      if ('in' in b.dataset) { const el = document.getElementById('mp-ft'); const v = parseFloat(el.value) || 0; if (v) { refFt = round2(v / 12); el.value = refFt; draw(); } return; }
+      if ('clear' in b.dataset) { lines = []; boxR = null; draw(); return; }
+      if ('x' in b.dataset) { ui.closeModal(); back(); return; }
+      if ('use' in b.dataset) {
+        if (!ref || !refFt) { ui.toast('Set the known length first'); return; }
+        const f = (a, c) => Math.hypot(c[0] - a[0], c[1] - a[1]) / Math.hypot(ref[1][0] - ref[0][0], ref[1][1] - ref[0][1]) * refFt;
+        r.dims = r.dims || {};
+        if (boxR) { r.dims.L = String(round2(f([boxR[0][0], 0], [boxR[1][0], 0]))); r.dims.W = String(round2(f([0, boxR[0][1]], [0, boxR[1][1]]))); }
+        else if (lines.length) { r.dims.L = String(round2(f(lines[0][0], lines[0][1]))); if (lines[1]) r.dims.W = String(round2(f(lines[1][0], lines[1][1]))); }
+        r.qty = qtyFor(r) ? round2(qtyFor(r)) : '';
+        r.updated = Date.now(); save(); ui.closeModal(); back();
+      }
+    });
+    const ftEl = document.getElementById('mp-ft');
+    ftEl.addEventListener('input', () => { refFt = parseFloat(ftEl.value) || 0; draw(); });
+    const c = document.getElementById('mp-c');
+    img = new Image();
+    img.onload = () => { c.width = Math.min(1400, img.width); c.height = Math.round(c.width * img.height / img.width); draw(); };
+    img.src = fileUrl(all[pick].rel);
+    const at = e => { const rc = c.getBoundingClientRect(); return [(e.clientX - rc.left) / rc.width * img.width, (e.clientY - rc.top) / rc.height * img.height]; };
+    c.addEventListener('pointerdown', e => { c.setPointerCapture(e.pointerId); drag = [at(e), at(e)]; });
+    c.addEventListener('pointermove', e => {
+      if (!drag) return; drag[1] = at(e);
+      if (mode === 'ref') ref = drag; else if (mode === 'box') boxR = drag; else { if (lines._live) lines[lines.length - 1] = drag; else { lines.push(drag); lines._live = true; } }
+      draw();
+    });
+    c.addEventListener('pointerup', () => { drag = null; lines._live = false; if (mode === 'ref') document.getElementById('mp-ft').focus(); draw(); });
+  };
+  open();
+}
+
+/** Repairs as rows for a list on the unit card. */
+export function repairRows(list) {
+  const ST = stagesList();
+  return list.sort((a, b) => (parseInt(a.num, 10) || 0) - (parseInt(b.num, 10) || 0)).map(r => {
+    const i = stageIdx(r), c = codeOf(r.item);
+    return `<button class="rp-row" data-repair="${esc(r.id)}"><span class="rp-dot" style="background:${stageColor(i, ST.length)}"></span>
+      <span class="grow"><b>#${esc(r.num)}${esc(r.sub || '')}</b> ${esc(c ? c.name : r.type || 'Repair')}<small>${esc([i < 0 ? 'Not started' : ST[i][1], sizeText(r), r.pos ? SURFACES[r.pos.s] || '' : ''].filter(Boolean).join(' · '))}</small></span></button>`;
+  }).join('');
+}
