@@ -437,7 +437,19 @@ public class Bridge {
                         try { act.reply(cb, true, new JSONObject().put("rel", "clips/" + f.getName()).put("size", f.length()).toString()); }
                         catch (Exception e) { act.reply(cb, false, JSONObject.quote("done but unreadable")); }
                     }
-                    @Override public void fail(String msg) { act.reply(cb, false, JSONObject.quote(msg)); }
+                    @Override public void fail(String msg) {
+                        // the original can't be decoded here (iPhone Dolby Vision): cut from the playback copy instead
+                        String px = job.optString("proxy", "");
+                        File pf = px.isEmpty() || px.contains("..") ? null : new File(files(), px);
+                        if (pf != null && pf.isFile() && !job.optBoolean("fromCopy")) {
+                            try {
+                                job.put("uri", Uri.fromFile(pf).toString()).put("fromCopy", true);
+                                Clips.export(act, job, out, this);
+                                return;
+                            } catch (Exception ignored) {}
+                        }
+                        act.reply(cb, false, JSONObject.quote(msg));
+                    }
                     @Override public void progress(int pct) { act.event("clip", "{\"id\":" + JSONObject.quote(id) + ",\"pct\":" + pct + "}"); }
                 });
             } catch (Exception e) {

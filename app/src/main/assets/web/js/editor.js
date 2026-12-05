@@ -298,7 +298,7 @@ export function createEditor(ui) {
     ui.toast('Cutting ' + clip.name + ' in the background');
     try {
       const r = await N.exportClip({
-        id: clip.id, uri: v.uri, t0: clip.t0, t1: clip.t1, width: v.w || vid.videoWidth, height: v.h || vid.videoHeight, fps: 30,
+        id: clip.id, uri: v.uri, proxy: v.proxy || '', t0: clip.t0, t1: clip.t1, width: v.w || vid.videoWidth, height: v.h || vid.videoHeight, fps: 30,
         anns: (v.anns || []).filter(a => a.t1 >= clip.t0 && a.t0 <= clip.t1), unit: v.unit, startMs: v.start,
         corner: S.settings.wmCorner, logo: S.settings.stamp.logo, dateOn: S.settings.stamp.date, stamp: stampTemplate(v.unit, v.location),
       });

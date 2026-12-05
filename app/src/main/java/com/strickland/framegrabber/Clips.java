@@ -265,11 +265,28 @@ public final class Clips {
             final boolean big = Math.min(w, h) > 1080;
             final int sw = big ? (w >= h ? w * 1080 / h : 1080) : w, sh = big ? (w >= h ? 1080 : h * 1080 / w) : h;
             int bitrate = (int) Math.min(40_000_000L, Math.max(12_000_000L, (long) (sw * (long) sh * Math.min(60, Math.max(24, fps)) * 0.1)));
-            run(ctx, hdrMode -> {
-                EditedMediaItem.Builder eb = new EditedMediaItem.Builder(MediaItem.fromUri(uri));
-                if (big) eb.setEffects(new Effects(ImmutableList.of(), ImmutableList.of(Presentation.createForHeight(1080))));
-                return new Composition.Builder(new EditedMediaItemSequence(eb.build())).setHdrMode(hdrMode).build();
-            }, bitrate, out, done);
+            final int fBitrate = bitrate;
+            final Handler main = new Handler(Looper.getMainLooper());
+            // first the tablet's own decoder the way players set it up; Media3 Transformer if that fails
+            new Thread(() -> {
+                try {
+                    Transcode.run(ctx, uri, out, done::progress);
+                    main.post(() -> done.ok(out));
+                    return;
+                } catch (Exception e) {
+                    android.util.Log.w("FG.Clips", "own copy failed", e);
+                    final String first = e.getMessage();
+                    main.post(() -> run(ctx, hdrMode -> {
+                        EditedMediaItem.Builder eb = new EditedMediaItem.Builder(MediaItem.fromUri(uri));
+                        if (big) eb.setEffects(new Effects(ImmutableList.of(), ImmutableList.of(Presentation.createForHeight(1080))));
+                        return new Composition.Builder(new EditedMediaItemSequence(eb.build())).setHdrMode(hdrMode).build();
+                    }, fBitrate, out, new Done() {
+                        @Override public void ok(File f) { done.ok(f); }
+                        @Override public void fail(String msg) { done.fail(first + "  ·  then: " + msg); }
+                        @Override public void progress(int pct) { done.progress(pct); }
+                    }));
+                }
+            }, "fg-copy").start();
         } catch (Exception e) {
             done.fail(e.getMessage() == null ? e.toString() : e.getMessage());
         }
