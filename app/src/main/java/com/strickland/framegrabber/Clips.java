@@ -265,7 +265,14 @@ public final class Clips {
             } catch (Exception ignored) {
             } finally { try { r.release(); } catch (Exception ignored) {} }
             // the real frame rate (iPhone files often leave the field above empty): a 60 fps video can be copied at twice the speed
-            try { double real = Media.probe(ctx, uri).optDouble("fps", 0); if (real > 1) fps = real; } catch (Exception ignored) {}
+            boolean hdrSrc = false;
+            try {
+                org.json.JSONObject pr = Media.probe(ctx, uri);
+                double real = pr.optDouble("fps", 0); if (real > 1) fps = real;
+                hdrSrc = pr.optBoolean("hdr") || "video/dolby-vision".equals(pr.optString("vcodec"));
+            } catch (Exception ignored) {}
+            // iPhone HDR video: this tablet's decoders can't read it. After two failures they aren't tried again (nor Media3, which uses the same ones and can hang)
+            final boolean fHdr = hdrSrc, skipHw = hdrSrc && Soft.hwFails(ctx) >= 2;
             final boolean big = Math.min(w, h) > 1080;
             final int sw = big ? (w >= h ? w * 1080 / h : 1080) : w, sh = big ? (w >= h ? 1080 : h * 1080 / w) : h;
             int bitrate = (int) Math.min(40_000_000L, Math.max(12_000_000L, (long) (sw * (long) sh * Math.min(60, Math.max(24, fps)) * 0.1)));
@@ -282,16 +289,23 @@ public final class Clips {
                 try {
                     if (m3only) throw new Exception("using Media3 for this copy");
                     try {
+                        if (skipHw) throw new Exception("tablet decoders left out (they can't read iPhone HDR video)");
                         // the tablet's own decoders first (fast when they can read the file)
                         final long began = System.currentTimeMillis();
                         Transcode.run(ctx, uri, out, done::progress, side, cap, small);
                         Soft.last = "tablet decoder, " + side + "p, " + (System.currentTimeMillis() - began) / 1000 + " s";
+                        if (fHdr) Soft.hwResult(ctx, true);
                     } catch (Exception hw) {
+                        if (fHdr && !skipHw) Soft.hwResult(ctx, false);
                         // then the built-in software decoder: slower, reads iPhone HDR video this tablet's decoders can't
                         android.util.Log.w("FG.Clips", "tablet decoders failed, using the built-in one", hw);
                         done.progress(0);
                         try { Soft.copy(ctx, uri, out, done::progress, side, cap, fDur, 0, 0, fFps, srcShort); }
-                        catch (Throwable soft) { throw new Exception(hw.getMessage() + "  ·  built-in decoder: " + soft); }
+                        catch (Throwable soft) {
+                            // stopped, or HDR that only the built-in decoder can read: nothing further to try
+                            if (Soft.wasStopped(soft) || fHdr) { final String msg = Soft.wasStopped(soft) ? soft.getMessage() : hw.getMessage() + "  ·  built-in decoder: " + soft.getMessage(); main.post(() -> done.fail(msg)); return; }
+                            throw new Exception(hw.getMessage() + "  ·  built-in decoder: " + soft);
+                        }
                     }
                     main.post(() -> done.ok(out));
                     return;

@@ -167,6 +167,11 @@ final class Soft {
         if (!playable(out)) throw new Exception("the file it wrote has no picture");
     }
 
+    /** The few seconds a speed test reads. A fresh list each time: an input opened through the folder permission can be used once. */
+    private static List<String> sample(Context ctx, Uri uri, long ss, long len) {
+        return Arrays.asList("-ss", secs(ss), "-t", secs(len), "-i", input(ctx, uri), "-map", "0:v:0", "-an");
+    }
+
     /**
      * Tries each way on a few seconds from the video and returns the fastest that gives a good result.
      * "skip" is only kept when the decoder really left out about half the frames, evenly (so motion stays smooth).
@@ -177,17 +182,32 @@ final class Soft {
         List<String> vars = new ArrayList<>();
         vars.add("");
         StringBuilder rep = new StringBuilder();
+        // where the time goes, on the same few seconds: reading the picture alone, then with the resize, then the whole copy
+        final String vf = (fpsCap > 0 && fpsCap < 60 ? "fps=" + fpsCap + "," : "") + scale(maxShort) + ",format=" + enc[1];
+        double tAll = -1, tSkip = -1;
+        try {
+            List<String> a = new ArrayList<>(Arrays.asList("-hide_banner")); a.addAll(sample(ctx, uri, ss, len)); a.addAll(Arrays.asList("-fps_mode", "passthrough", "-f", "null", "-"));
+            long t0 = System.currentTimeMillis(); exec(a, 0, null, 600); tAll = (System.currentTimeMillis() - t0) / 1000.0;
+        } catch (Exception e) { rep.append("decoding alone failed · "); }
         if (canSkip) {
             // does leaving out the frames nothing depends on give half the frames? (decode only, nothing written)
             try {
                 lastFrames = 0;
-                exec(new ArrayList<>(Arrays.asList("-hide_banner", "-skip_frame", "noref", "-ss", secs(ss), "-t", secs(len), "-i", input(ctx, uri),
-                        "-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-f", "null", "-")), 0, null, 600);
+                List<String> a = new ArrayList<>(Arrays.asList("-hide_banner", "-skip_frame", "noref")); a.addAll(sample(ctx, uri, ss, len)); a.addAll(Arrays.asList("-fps_mode", "passthrough", "-f", "null", "-"));
+                long t0 = System.currentTimeMillis(); exec(a, 0, null, 600); tSkip = (System.currentTimeMillis() - t0) / 1000.0;
                 double all = len / 1000.0 * srcFps, got = lastFrames;
-                if (got >= all * 0.4 && got <= all * 0.62) { vars.add("skip"); vars.add("skip t6"); }
-                rep.append("every other frame ").append(got >= all * 0.4 && got <= all * 0.62 ? "works" : "doesn't apply").append(" (").append((int) got).append(" of ").append((int) all).append(" frames) · ");
-            } catch (Exception e) { rep.append("skip check failed · "); }
+                boolean ok = got >= all * 0.4 && got <= all * 0.62;
+                if (ok) { vars.add("skip"); vars.add("skip t6"); } else tSkip = -1;
+                rep.append("every other frame ").append(ok ? "works" : "doesn't apply").append(" (").append((int) got).append(" of ").append((int) all).append(" frames) · ");
+            } catch (Exception e) { rep.append("skip check failed · "); tSkip = -1; }
         }
+        if (tAll > 0) rep.append(String.format(Locale.US, "decoding alone: %.1f s", tAll)).append(tSkip > 0 ? String.format(Locale.US, " (%.1f s every other frame)", tSkip) : "").append(" · ");
+        try {
+            List<String> a = new ArrayList<>(Arrays.asList("-hide_banner")); if (tSkip > 0) a.addAll(Arrays.asList("-skip_frame", "noref"));
+            a.addAll(sample(ctx, uri, ss, len)); a.addAll(Arrays.asList("-vf", vf, "-f", "null", "-"));
+            long t0 = System.currentTimeMillis(); exec(a, 0, null, 600);
+            rep.append(String.format(Locale.US, "decoding + resize: %.1f s · whole copy: ", (System.currentTimeMillis() - t0) / 1000.0));
+        } catch (Exception e) { rep.append("resize test failed · whole copy: "); }
         if (vars.size() == 1) { vars.add("t6"); vars.add("t4"); }
         String best = "";
         double bestT = Double.MAX_VALUE;
@@ -205,7 +225,7 @@ final class Soft {
         tmp.delete();
         if (bestT == Double.MAX_VALUE) return ""; // nothing could be timed: the usual way, and test again next time
         rep.append("fastest: ").append(words(best)).append(String.format(Locale.US, " (%.1fx the length of the video)", bestT / (len / 1000.0)));
-        sp.edit().putString(key, best).putString(key + "|test", rep.toString()).apply();
+        sp.edit().putString(key, best).putString(key + "|test", rep.toString()).putString(key + "|pred", String.format(Locale.US, "%.2f", bestT / (len / 1000.0))).remove(key + "|slow").apply();
         return best;
     }
 
@@ -224,6 +244,11 @@ final class Soft {
         } catch (Exception ignored) {}
         return o;
     }
+
+    /** How many times in a row the tablet's own decoders failed on HDR video; after two they are not tried again. */
+    static int hwFails(Context ctx) { return ctx.getSharedPreferences(PREFS, 0).getInt("hw|fail", 0); }
+    static void hwResult(Context ctx, boolean ok) { ctx.getSharedPreferences(PREFS, 0).edit().putInt("hw|fail", ok ? 0 : hwFails(ctx) + 1).apply(); }
+    static boolean wasStopped(Throwable t) { return t != null && STOPPED.equals(t.getMessage()); }
 
     static void forget(Context ctx) { ctx.getSharedPreferences(PREFS, 0).edit().clear().apply(); }
 
@@ -268,6 +293,13 @@ final class Soft {
                         + (durMs > 0 && lenMs <= 0 ? String.format(Locale.US, " = %.1fx the video's length", took * 1000.0 / durMs) : "");
                 // keep learning: how long whole copies of this kind really take
                 if (key != null && durMs > 20_000) sp.edit().putString(key + "|speed", String.format(Locale.US, "%.1f", took * 1000.0 / durMs)).apply();
+                // keep it honest: two long copies in a row well slower than the test said, and the next long video is tested again
+                if (key != null && durMs > 40_000) {
+                    double pred = 0; try { pred = Double.parseDouble(sp.getString(key + "|pred", "0")); } catch (Exception ignored) {}
+                    boolean slow = pred > 0 && took * 1000.0 / durMs > pred * 1.6;
+                    int n = slow ? sp.getInt(key + "|slow", 0) + 1 : 0;
+                    if (n >= 2) sp.edit().remove(key).remove(key + "|slow").apply(); else sp.edit().putInt(key + "|slow", n).apply();
+                }
                 return;
             } catch (Exception x) {
                 if (STOPPED.equals(x.getMessage())) { out.delete(); throw x; }

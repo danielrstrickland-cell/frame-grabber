@@ -43,6 +43,9 @@ Read this first and open only the files the task touches.
   fg-30: the decoder option is `-skip_frame noref` ("nonref" is rejected: "[Eval] Undefined constant", which made every "skip" copy fail);
   `exec()` watches each run (no real progress for 180 s = abandoned, next encoder; two stalls of h264_mediacodec = left out);
   `cancel()` must name the session (`curId`): a plain `FFmpegKit.cancel()` did not stop a running copy. Stop throws `STOPPED`.
+  fg-32: `bench()` also times the stages on its sample (decoding alone, decoding + resize, whole copy) and stores `key|pred`; two long copies
+  in a row slower than 1.6x that clear the result so the next long video is tested again. `hw|fail` counts the tablet decoders failing on
+  HDR: after two, `Clips.proxy` skips `Transcode` and never falls to Media3 for HDR (same decoders; it could hang at 99%).
   The fallback for playback copies (`Clips.proxy`), frame grabs (`Bridge.grab`), tag frames (`Media.frameAt`) and clip cuts (`Clips.export`).
 - `PrepService` — foreground service (specialUse) + wake lock so copies keep going with the screen off. Runs the "Prepare all
   videos" queue (`prepStart/prepStop/prepStatus`; probes each video, copies only HDR / Dolby Vision ones, stops under 1.5 GB free)
