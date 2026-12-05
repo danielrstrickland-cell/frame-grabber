@@ -284,7 +284,7 @@ public final class Clips {
                         android.util.Log.w("FG.Clips", "tablet decoders failed, using the built-in one", hw);
                         done.progress(0);
                         try { Soft.copy(ctx, uri, out, done::progress, small ? 720 : 1080, small ? 30 : 60, fDur, 0, 0); }
-                        catch (Throwable sw) { throw new Exception(hw.getMessage() + "  ·  built-in decoder: " + sw); }
+                        catch (Throwable soft) { throw new Exception(hw.getMessage() + "  ·  built-in decoder: " + soft); }
                     }
                     main.post(() -> done.ok(out));
                     return;
