@@ -133,18 +133,40 @@ public final class Media {
         }
     }
 
+    /**
+     * A frame for reading tags. The tablet's own decoder first; when it gives nothing (iPhone HDR video),
+     * the built-in software decoder. how[0]: 0 not known yet, 1 the tablet's decoder works, 2 use the built-in one.
+     */
+    private static Bitmap frameAt(Context ctx, Uri uri, MediaMetadataRetriever r, long tMs, int[] how) {
+        if (how[0] != 2) {
+            try {
+                Bitmap b = r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1600, 1600);
+                if (b != null) { how[0] = 1; return b; }
+            } catch (Exception ignored) {}
+            if (how[0] == 1) return null;
+            how[0] = 2;
+        }
+        File tmp = new File(ctx.getCacheDir(), "scan_" + Thread.currentThread().getId() + ".jpg");
+        try {
+            Soft.frame(ctx, uri, tMs, tmp, 1600, false);
+            return android.graphics.BitmapFactory.decodeFile(tmp.getAbsolutePath());
+        } catch (Throwable e) { return null; }
+        finally { tmp.delete(); }
+    }
+
     /** Looks for a LAPALMA:UNIT:### QR code in the first seconds of the video. */
     public static String scanQr(Context ctx, Uri uri, long durationMs) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
             r.setDataSource(ctx, uri);
             long[] times = {300, 800, 1300, 1800, 2500, 3200, 4000, 5000, 6000, 7500, 9000, 11000, 13000};
+            int[] how = {0};
             QRCodeReader reader = new QRCodeReader();
             Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
             hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
             for (long t : times) {
                 if (durationMs > 0 && t > durationMs) break;
-                Bitmap b = r.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1600, 1600);
+                Bitmap b = frameAt(ctx, uri, r, t, how);
                 if (b == null) continue;
                 String hit = decode(reader, b, hints);
                 b.recycle();
@@ -170,9 +192,10 @@ public final class Media {
         try {
             r.setDataSource(ctx, uri);
             long[] times = {500, 1200, 2000, 3000, 4200, 5500, 7000};
+            int[] how = {0};
             for (long t : times) {
                 if (durationMs > 0 && t > durationMs) break;
-                Bitmap b = r.getScaledFrameAtTime(t * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 1600, 1600);
+                Bitmap b = frameAt(ctx, uri, r, t, how);
                 if (b == null) continue;
                 Text text = Tasks.await(rec.process(InputImage.fromBitmap(b, 0)), 20, TimeUnit.SECONDS);
                 b.recycle();

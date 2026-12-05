@@ -126,10 +126,19 @@ public class Bridge {
             try {
                 o = Media.grab(act, Uri.parse(uri), (long) timeMs, out);
             } catch (Exception e) {
-                // the original can't be decoded here (e.g. Dolby Vision): take it from the playback copy
-                File px = proxyRel == null || proxyRel.isEmpty() || proxyRel.contains("..") ? null : new File(files(), proxyRel);
-                if (px == null || !px.isFile()) throw e;
-                o = Media.grab(act, Uri.fromFile(px), (long) timeMs, out);
+                // the tablet can't decode the original (iPhone HDR): the built-in decoder takes the exact frame at full size
+                try {
+                    Soft.frame(act, Uri.parse(uri), (long) timeMs, out, 0, true);
+                    android.graphics.BitmapFactory.Options bo = new android.graphics.BitmapFactory.Options();
+                    bo.inJustDecodeBounds = true;
+                    android.graphics.BitmapFactory.decodeFile(out.getAbsolutePath(), bo);
+                    o = new JSONObject().put("w", bo.outWidth).put("h", bo.outHeight);
+                } catch (Throwable e2) {
+                    // last resort: from the playback copy
+                    File px = proxyRel == null || proxyRel.isEmpty() || proxyRel.contains("..") ? null : new File(files(), proxyRel);
+                    if (px == null || !px.isFile()) throw new Exception(e.getMessage() + " · built-in decoder: " + e2);
+                    o = Media.grab(act, Uri.fromFile(px), (long) timeMs, out);
+                }
             }
             o.put("file", "frames/" + safe(shotId) + ".jpg");
             return o;
@@ -665,7 +674,7 @@ public class Bridge {
         final File out = new File(files(), "proxy/" + sid + ".mp4");
         final String okJson = "{\"rel\":\"proxy/" + sid + ".mp4\"}";
         act.runOnUiThread(() -> {
-            if (out.isFile() && out.length() > 0 && !proxyWaiting.containsKey(sid)) { act.reply(cb, true, okJson); return; }
+            if (out.isFile() && out.length() > 20000 && !proxyWaiting.containsKey(sid)) { act.reply(cb, true, okJson); return; } // smaller = an empty copy from a failed try
             java.util.List<String> w = proxyWaiting.get(sid);
             if (w != null) { w.add(cb); return; }
             w = new java.util.ArrayList<>();

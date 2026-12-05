@@ -209,6 +209,7 @@ export function createEditor(ui, onNote) {
     phoneCopy: { label: "720p copy in the phone's player", copy: '720', native: 'hw' },
   };
   const kindOf = v => (v.vcodec || 'unknown') + (v.hdr ? '+hdr' : '');
+  const redo = {};
   function playerOrder(v) {
     // the quick 720p copy comes before the full 1080p one: it's done in a fraction of the time
     const base = v.needsCopy || !v.vcodec || v.vcodec === 'unknown' ? ['phone', 'phoneSw', 'copy720', 'phoneCopy', 'copy', 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', 'copy720', 'phoneCopy', 'copy', 'copyM3'];
@@ -227,19 +228,30 @@ export function createEditor(ui, onNote) {
     }
     const key = list[i], P = PLAYERS[key];
     E.try = { v, list, i, errs, key };
-    const fail = why => { if (!E.try || E.try.key !== key || E.video !== v) return; errs.push(P.label + ': ' + why); logEvent('player', v.name + ' · ' + P.label + ': ' + why); tryPlayers(v, list, i + 1, errs); };
+    const fail = why => {
+      if (!E.try || E.try.key !== key || E.video !== v) return;
+      logEvent('player', v.name + ' · ' + P.label + ': ' + why);
+      // a copy left from an earlier try that won't play: throw it away and make it again, once
+      if (E.try.reused && !redo[v.id + key] && !/no phone player/.test(why)) {
+        redo[v.id + key] = 1;
+        const rel = v.proxies[P.copy]; delete v.proxies[P.copy]; if (v.proxy === rel) delete v.proxy;
+        try { N.deleteFile(rel); } catch (e) {}
+        save(); tryPlayers(v, list, i, errs); return;
+      }
+      errs.push(P.label + ': ' + why); tryPlayers(v, list, i + 1, errs);
+    };
     E.try.fail = fail;
     if (i > 0) showMsg(`Trying ${i + 1} of ${list.length}: ${P.label}…`);
     const arm = (ms) => { clearTimeout(attemptTimer); attemptTimer = setTimeout(() => fail('no picture after ' + Math.round(ms / 1000) + ' s'), ms); };
     E.try.arm = arm;
-    if (P.native && !P.copy) { webOff(); nvOn(v, P.native); arm(P.native === 'sw' ? 25000 : 12000); return; }
+    if (P.native && !P.copy) { webOff(); nvOn(v, P.native); arm(12000); return; }
     nvOff();
     if (!P.copy) { webPlay(mediaUrl(v.uri)); arm(9000); return; }
     const have = (v.proxies || {})[P.copy];
     const go = rel => { if (P.native) { webOff(); nvOn(v, P.native, 'rel:' + rel); arm(12000); } else { webPlay(fileUrl(rel, Date.now())); arm(9000); } };
-    if (have) { go(have); return; }
+    if (have) { E.try.reused = true; go(have); return; }
     E.try.why = errs.length ? '\n' + errs.map(x => '✗ ' + x).join('\n') : '';
-    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%` + E.try.why);
+    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%\nIf the tablet's own decoders can't read this video, the built-in one takes over. That is slower: a few minutes for a long video. You only wait once per video.` + E.try.why);
     webOff();
     N.makeProxy(v.uri, v.id, P.copy).then(r => {
       v.proxies = v.proxies || {}; v.proxies[P.copy] = r.rel; save();

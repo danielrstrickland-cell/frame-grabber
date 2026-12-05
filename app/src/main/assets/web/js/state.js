@@ -81,7 +81,11 @@ export function loadState() {
         model: { ...f.settings.model, ...(ss.model || {}) }, sync: { ...f.settings.sync, ...(ss.sync || {}) } } };
       ['repairs', 'stageAt'].forEach(k => { S[k] = S[k] || {}; });
       // fg-19: the web player used to count sound alone as playing; forget the players picked that way
-      if ((S.settings.playV || 1) < 2) { S.settings.playback = {}; S.settings.playV = 2; }
+      if ((S.settings.playV || 1) < 3) {
+        // fg-21: copies made before were empty files: start those over
+        S.settings.playback = {}; S.settings.playV = 3;
+        Object.values(S.videos || {}).forEach(v => { delete v.proxies; delete v.proxy; });
+      }
     }
   } catch (e) { console.error('state', e); }
   return S;

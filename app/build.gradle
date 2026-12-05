@@ -24,7 +24,7 @@ android {
         targetSdk 35
         versionCode runNumber
         versionName "1.0.${runNumber}"
-        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        ndk { abiFilters 'arm64-v8a' } // the tablet is 64-bit; one set of native libraries keeps the download small
     }
 
     signingConfigs {
@@ -47,6 +47,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    packagingOptions {
+        jniLibs { pickFirsts += ['**/libc++_shared.so'] }
+    }
+
     lint {
         abortOnError false
         checkReleaseBuilds false
@@ -61,6 +65,9 @@ dependencies {
     implementation 'androidx.media3:media3-effect:1.4.1'
     implementation 'androidx.media3:media3-common:1.4.1'
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
+    // built-in software decoder (FFmpeg): iPhone HDR video (10-bit HEVC / Dolby Vision) that the tablet's own decoders can't read
+    implementation 'com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1'
+    implementation 'com.arthenica:smart-exception-java:0.2.1'
     // reading handwritten unit numbers, on the tablet
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     // offline speech-to-text of the videos' audio

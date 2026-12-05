@@ -56,21 +56,41 @@ final class Transcode {
         throw new Exception(String.join(" · then ", fails));
     }
 
-    /** Dolby Vision data (NAL types 62/63) inside an HEVC sample trips some decoders: drop it, keep the HDR10/HLG picture. */
+    /**
+     * Dolby Vision data (NAL types 62/63) inside an HEVC sample trips some decoders: drop it, keep the HDR picture.
+     * Samples come from the extractors with start codes (00 00 01); anything else is left alone. Returns the new length.
+     */
     static int stripDv(ByteBuffer b, int off, int len) {
-        int p = off, end = off + len;
-        while (p + 4 <= end) { int n = b.getInt(p); if (n <= 0 || p + 4 + n > end) return len; p += 4 + n; } // not 4-byte length framing
-        if (p != end) return len;
-        int r = off, w = off;
-        while (r < end) {
-            int n = b.getInt(r), type = (b.get(r + 4) >> 1) & 0x3F;
-            if (type != 62 && type != 63) {
-                if (w != r) for (int i = 0; i < 4 + n; i++) b.put(w + i, b.get(r + i));
-                w += 4 + n;
+        if (len < 5) return len;
+        byte[] d = new byte[len];
+        ByteBuffer v = b.duplicate();
+        v.position(off);
+        v.get(d, 0, len);
+        if (!(d[0] == 0 && d[1] == 0 && (d[2] == 1 || (d[2] == 0 && d[3] == 1)))) return len;
+        int w = 0, start = 0; // start = where the current unit's start code begins
+        boolean cut = false;
+        int i = 2;
+        while (true) {
+            // find the next start code after the current one
+            int next = -1, scan = Math.max(i, start + 3);
+            for (int k = scan; k + 2 < len; k++) {
+                if (d[k + 2] > 1) { k += 2; continue; }
+                if (d[k] == 0 && d[k + 1] == 0 && d[k + 2] == 1) { next = (k > start + 3 && d[k - 1] == 0) ? k - 1 : k; break; }
             }
-            r += 4 + n;
+            int end = next < 0 ? len : next;
+            int hdr = start + (d[start + 2] == 1 ? 3 : 4);
+            int type = hdr < end ? (d[hdr] >> 1) & 0x3F : -1;
+            if (type == 62 || type == 63) cut = true;
+            else { if (w != start) System.arraycopy(d, start, d, w, end - start); w += end - start; }
+            if (next < 0) break;
+            start = next;
+            i = next + 3;
         }
-        return w - off;
+        if (!cut) return len;
+        v = b.duplicate();
+        v.position(off);
+        v.put(d, 0, w);
+        return w;
     }
 
     private static void runOnce(Context ctx, Uri uri, File out, Progress progress, int maxShort, int fpsCap, boolean baseline, java.util.Set<String> skip, String[] used) throws Exception {
@@ -166,6 +186,7 @@ final class Transcode {
             ByteBuffer abuf = ByteBuffer.allocate(af != null && af.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE) ? Math.max(64 * 1024, af.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)) : 256 * 1024);
             MediaCodec.BufferInfo ai = new MediaCodec.BufferInfo();
             boolean inDone = false, decDone = false, encDone = false, audioDone = ax == null;
+            int fedIn = 0, framesOut = 0, written = 0;
             long lastPct = -1, lastVideoUs = 0, lastFrameUs = -1;
             float[] mtx = new float[16];
             while (!encDone) {
@@ -175,14 +196,17 @@ final class Transcode {
                         ByteBuffer b = dec.getInputBuffer(ii);
                         int n = vx.readSampleData(b, 0);
                         if (n < 0) { dec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true; }
-                        else { if (hevc) n = stripDv(b, 0, n); dec.queueInputBuffer(ii, 0, n, vx.getSampleTime(), 0); vx.advance(); }
+                        else { if (hevc) n = stripDv(b, 0, n); dec.queueInputBuffer(ii, 0, n, vx.getSampleTime(), 0); vx.advance(); fedIn++; }
                     }
+                    // a decoder that can't read this kind of video (10-bit on an 8-bit decoder) swallows it and gives nothing back
+                    if (fedIn > 180 && framesOut == 0) throw new Exception("the decoder took " + fedIn + " frames in and gave none back");
                 }
                 if (!decDone) {
                     int oi = dec.dequeueOutputBuffer(di, 5000);
                     if (oi >= 0) {
                         boolean eos = (di.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                         boolean render = di.size > 0 || !eos;
+                        if (render) framesOut++;
                         // keep to the frame rate asked for: skip frames that come too soon
                         if (render && lastFrameUs >= 0 && di.presentationTimeUs - lastFrameUs < 1_000_000L / outFps - 2000) render = false;
                         if (render) lastFrameUs = di.presentationTimeUs;
@@ -227,6 +251,7 @@ final class Transcode {
                         ob.position(ei.offset); ob.limit(ei.offset + ei.size);
                         mux.writeSampleData(muxV, ob, ei);
                         lastVideoUs = ei.presentationTimeUs;
+                        written++;
                     }
                     enc.releaseOutputBuffer(eo, false);
                     if ((ei.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) { encDone = true; break; }
@@ -258,7 +283,9 @@ final class Transcode {
                     ax.advance();
                 }
             }
-            if (!muxStarted) throw new Exception("no frames came out");
+            if (!muxStarted || written == 0) throw new Exception("no frames came out (" + fedIn + " in, " + framesOut + " decoded)");
+            mux.stop(); // a failure here means a broken file: let it be an error
+            muxStarted = false;
             progress.pct(100);
         } catch (Exception e) {
             out.delete();

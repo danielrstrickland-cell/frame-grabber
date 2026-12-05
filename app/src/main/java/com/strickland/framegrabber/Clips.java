@@ -253,9 +253,11 @@ public final class Clips {
         try {
             out.getParentFile().mkdirs();
             int w = 1920, h = 1080; double fps = 30;
+            long dur = 0;
             android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
             try {
                 r.setDataSource(ctx, uri);
+                dur = Media.parseLong(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION));
                 w = Integer.parseInt(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
                 h = Integer.parseInt(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
                 String fr = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);
@@ -269,11 +271,21 @@ public final class Clips {
             final Handler main = new Handler(Looper.getMainLooper());
             // first the tablet's own decoder the way players set it up; Media3 Transformer if that fails
             final boolean small = "720".equals(mode), m3only = "m3".equals(mode);
+            final long fDur = dur;
             new Thread(() -> {
                 try {
                     if (m3only) throw new Exception("using Media3 for this copy");
-                    if (small) Transcode.run(ctx, uri, out, done::progress, 720, 30, true);
-                    else Transcode.run(ctx, uri, out, done::progress, 1080, 60, false);
+                    try {
+                        // the tablet's own decoders first (fast when they can read the file)
+                        if (small) Transcode.run(ctx, uri, out, done::progress, 720, 30, true);
+                        else Transcode.run(ctx, uri, out, done::progress, 1080, 60, false);
+                    } catch (Exception hw) {
+                        // then the built-in software decoder: slower, reads iPhone HDR video this tablet's decoders can't
+                        android.util.Log.w("FG.Clips", "tablet decoders failed, using the built-in one", hw);
+                        done.progress(0);
+                        try { Soft.copy(ctx, uri, out, done::progress, small ? 720 : 1080, small ? 30 : 60, fDur, 0, 0); }
+                        catch (Throwable sw) { throw new Exception(hw.getMessage() + "  ·  built-in decoder: " + sw); }
+                    }
                     main.post(() -> done.ok(out));
                     return;
                 } catch (Exception e) {
@@ -378,16 +390,47 @@ public final class Clips {
      * job: {uri, t0, t1, width, height, fps, anns[], unit, startMs, corner, logo, dateOn, stamp ("... {time}")}
      * Must be called on the main thread (Transformer needs a Looper).
      */
+    /** Cuts the clip from the original; if the tablet can't decode it, the built-in decoder cuts that part first. */
     static void export(Context ctx, JSONObject job, File out, Done done) {
+        final Uri src;
+        final double a, b;
+        try { src = Uri.parse(job.getString("uri")); a = job.getDouble("t0"); b = job.getDouble("t1"); }
+        catch (Exception e) { done.fail(String.valueOf(e.getMessage())); return; }
+        final Handler main = new Handler(Looper.getMainLooper());
+        exportFrom(ctx, job, src, a, b, out, new Done() {
+            @Override public void ok(File f) { done.ok(f); }
+            @Override public void progress(int pct) { done.progress(pct); }
+            @Override public void fail(String first) {
+                new Thread(() -> {
+                    final File cut = new File(out.getParentFile(), "cut_" + out.getName());
+                    try {
+                        int short_ = Math.min(job.optInt("width", 1920), job.optInt("height", 1080));
+                        Soft.copy(ctx, src, cut, p -> done.progress(p / 2), short_ > 0 ? short_ : 1080, 0, 0, (long) (a * 1000), (long) ((b - a) * 1000));
+                        main.post(() -> exportFrom(ctx, job, Uri.fromFile(cut), 0, b - a, out, new Done() {
+                            @Override public void ok(File f) { cut.delete(); done.ok(f); }
+                            @Override public void progress(int pct) { done.progress(50 + pct / 2); }
+                            @Override public void fail(String msg) { cut.delete(); done.fail(first + "  ·  after a software cut: " + msg); }
+                        }));
+                    } catch (Throwable e) {
+                        cut.delete();
+                        main.post(() -> done.fail(first + "  ·  built-in decoder: " + e));
+                    }
+                }, "fg-cut").start();
+            }
+        });
+    }
+
+    /** from..to are the part of src to use; the markups keep the clip's own times (t0 in the job). */
+    private static void exportFrom(Context ctx, JSONObject job, Uri src, double from, double to, File out, Done done) {
         try {
             double t0 = job.getDouble("t0"), t1 = job.getDouble("t1");
             int W = job.optInt("width", 1920), H = job.optInt("height", 1080);
             if (W <= 0 || H <= 0) { W = 1920; H = 1080; }
             out.getParentFile().mkdirs();
             MediaItem item = new MediaItem.Builder()
-                    .setUri(Uri.parse(job.getString("uri")))
+                    .setUri(src)
                     .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs((long) (t0 * 1000)).setEndPositionMs((long) (t1 * 1000)).build())
+                            .setStartPositionMs((long) (from * 1000)).setEndPositionMs((long) (to * 1000)).build())
                     .build();
             double fps = job.optDouble("fps", 30);
             if (fps <= 1) fps = 30;

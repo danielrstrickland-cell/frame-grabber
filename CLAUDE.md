@@ -11,7 +11,10 @@ Read this first and open only the files the task touches.
   `python3 -c "import javalang; javalang.parse.parse(open(F).read())"` and JS with `node --check`.
 - Browser test: copy `app/src/main/assets/web` to a folder, serve it, drive it with Playwright. The
   mock bridge in `js/native.js` stands in for the tablet.
-- Owner works from a tablet in desktop mode; Android 15 (edge to edge), MediaTek chip, no Dolby Vision decoder.
+- Owner works from a tablet in desktop mode; Android 15 (edge to edge), MediaTek chip. It has NO decoder for iPhone HDR
+  video (10-bit HEVC / Dolby Vision): `c2.mtk.hevc.decoder` errors (0x80000000) and Android's software HEVC decoder is
+  8-bit only (takes every frame in, gives none back). Only `Soft` (FFmpeg) can read those files. Videos are iPhone 15, 1080p/4K 60 fps.
+- The troubleshooting log is also inside `Frame Grabber backup/frame-grabber-state.json` on Drive (`log` array): read it there.
 
 ## How it fits together
 - `MainActivity` hosts one WebView inside a FrameLayout padded by window insets. The WebView
@@ -29,7 +32,11 @@ Read this first and open only the files the task touches.
   `run()` retries across HDR modes; `decoders()` maps Dolby Vision to HEVC.
   `proxy()` makes the playback copy: `Transcode` first, Media3 as the fallback.
 - `Transcode` — own MediaExtractor → MediaCodec decoder → OpenGL → H.264 encoder → MediaMuxer
-  (AAC copied). Used for iPhone HDR/Dolby Vision files the WebView can't play.
+  (AAC copied). Tries each decoder; one that fails or returns no frames hands over to the next. `stripDv()` removes
+  Dolby Vision NAL units (62/63) from start-code samples.
+- `Soft` — FFmpeg inside the app (`com.moizhassan.ffmpeg:ffmpeg-kit-16kb`, package `com.arthenica.ffmpegkit`, FFmpeg 6.0, arm64 only):
+  `copy()` (software decode → h264_mediacodec, then libopenh264, then mpeg4), `frame()` (one JPEG, exact or key frame).
+  The fallback for playback copies (`Clips.proxy`), frame grabs (`Bridge.grab`), tag frames (`Media.frameAt`) and clip cuts (`Clips.export`).
 - `NativeVideo` — Media3 ExoPlayer into a TextureView under the transparent WebView, placed over the editor
   stage by JS (`nvRect`). DV profile keys stripped for non-DV decoders; mode hw/sw (software decoders first).
 - `Speech` — Vosk offline transcription (model downloaded at runtime) and spoken-unit parsing.
