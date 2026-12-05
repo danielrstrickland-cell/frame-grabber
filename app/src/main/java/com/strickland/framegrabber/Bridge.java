@@ -713,6 +713,9 @@ public class Bridge {
 
     @JavascriptInterface public void prepStatus(String cb) { bg(io, cb, () -> PrepService.status(act)); }
 
+    /** Forgets what the speed tests found, so the next copy of each kind of video tests again. */
+    @JavascriptInterface public void tuneReset(String cb) { bg(io, cb, () -> { Soft.forget(act); return PrepService.status(act); }); }
+
     /** Opens this app's notification settings, so progress can show in the notification bar. */
     @JavascriptInterface public void notifSettings() {
         act.runOnUiThread(() -> {

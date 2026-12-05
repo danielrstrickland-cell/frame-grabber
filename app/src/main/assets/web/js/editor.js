@@ -326,7 +326,7 @@ export function createEditor(ui, onNote) {
     const go = rel => { if (P.native) { webOff(); nvOn(v, P.native, 'rel:' + rel); arm(12000); } else { webPlay(fileUrl(rel, Date.now())); arm(9000); } };
     if (have) { E.try.reused = true; go(have); return; }
     E.try.why = errs.length ? '\n' + errs.map(x => '✗ ' + x).join('\n') : '';
-    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%\nIf the tablet's own decoders can't read this video, the built-in one takes over. That is slower: a few minutes for a long video. You only wait once per video.` + E.try.why);
+    showMsg(`Trying ${i + 1} of ${list.length}: making a ${P.label}… 0%\nIf the tablet's own decoders can't read this video, the built-in one takes over. That is slower: a few minutes for a long video. You only wait once per video. The first long video of each kind also gets a short speed test (it sits near 0% for a minute or two).` + E.try.why);
     webOff();
     N.makeProxy(v.uri, v.id, P.copy).then(r => {
       v.proxies = v.proxies || {}; v.proxies[P.copy] = r.rel; save();

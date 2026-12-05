@@ -710,18 +710,28 @@ function prepHtml() {
     <div class="row wrap">${todo.length ? `<button class="go" id="s-prep">Prepare ${todo.length} video${todo.length > 1 ? 's' : ''}</button>` : ''}
     ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
 }
+// what the tablet's own speed tests found, per kind of video
+function learnedHtml() {
+  const L = Object.entries((prep || {}).learned || {});
+  if (!L.length) return '<p class="muted small">Speed test: the first long video of each kind (1080p, 4K) is tried a few ways for a few seconds, and the fastest way is kept. Nothing tested yet.</p>';
+  return `<p class="small"><b>What the speed tests found</b></p><ul class="small">${L.map(([k, v]) => `<li><b>${esc(k.replace(/^ff[\d.]+ /, ''))}:</b> ${esc(v.way)}${v.speed ? ` · whole copies take ${esc(v.speed)}× the video's length` : ''}<br><span class="muted">${esc(v.test)}</span></li>`).join('')}</ul>
+    <div class="row wrap"><button id="s-tune" class="chip">Test speeds again</button></div>`;
+}
 function paintPrep() {
-  const el = $('prep-card'); if (el) el.innerHTML = prepHtml();
+  const el = $('prep-card'); if (el) el.innerHTML = prepHtml() + learnedHtml();
   // a chip in the top bar, on every tab, while the run is going
   const st = prep || {}, pill = $('top-prep');
   if (pill) { pill.hidden = !st.running; if (st.running) pill.textContent = `Preparing videos ${(st.total || 0) - (st.left || 0)}/${st.total}${st.pct ? ' · ' + st.pct + '%' : ''}`; }
 }
 let prepWas = false;
+const seenTests = new Set();
 function applyPrep(st) {
   if (!st) return;
   prep = st; let ch = false;
   if (st.running && !prepWas) logEvent('prep', `run started: ${st.total} videos, ${copyMode()} copies`);
   if (!st.running && prepWas && st.note) { logEvent('prep', 'run ended: ' + st.note); save(true); }
+  // the speed test results go in the log once each, so they can be read from the Drive backup
+  Object.entries(st.learned || {}).forEach(([k, v]) => { const sig = k + v.test; if (v.test && !seenTests.has(sig) && !(S.log || []).some(e => e.kind === 'speed' && e.text.indexOf(v.test) >= 0)) { seenTests.add(sig); logEvent('speed', k + ' → ' + v.test); } });
   prepWas = !!st.running;
   // copies on the tablet, by file name: finds them again even if the app was closed while they were made
   const have = new Set(st.files || []);
@@ -803,7 +813,7 @@ function renderSettings() {
     <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="card"><h3>Playback copy quality</h3><p class="muted small">iPhone HDR videos can't be decoded by this tablet's chip, so the app makes a copy to play. Sharper copies take longer to make; each video is only copied once. Grab photo always uses the original at full size, whatever you pick here.</p>
     <div class="row wrap">${[['quick', 'Quick · 720p'], ['sharp', 'Sharp · 1080p'], ['full', 'Full · 1080p, every frame (slowest)']].map(([k, l]) => `<button data-copyq="${k}" class="${(st.copyQuality || 'sharp') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-    <div class="card"><h3>Prepare all videos</h3><div id="prep-card">${prepHtml()}</div></div>
+    <div class="card"><h3>Prepare all videos</h3><div id="prep-card">${prepHtml() + learnedHtml()}</div></div>
     <div class="card"><h3>Video players</h3><p class="muted small">Each video tries several ways to play: the web player, the phone's own player (hardware, then software decoder), and playback copies. The way that works is remembered for that kind of file.</p>
     ${Object.keys(st.playback || {}).length ? `<ul class="small">${Object.entries(st.playback).map(([k, w]) => `<li>${esc(k.replace('video/', '').toUpperCase())}: ${esc({ web: 'web player', phone: "phone's player", phoneSw: "phone's player, software", copy: 'full 1080p copy', copySharp: 'sharp 1080p copy', copy720: 'quick 720p copy', copyM3: 'copy, second way', phoneCopy: "copy in the phone's player" }[w] || w)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing learned yet.</p>'}
     <button id="s-players">Forget and try them all again</button></div>
@@ -925,6 +935,7 @@ $('settings').addEventListener('click', async e => {
     return;
   }
   if (b.id === 's-notif') { N.notifSettings(); return; }
+  if (b.id === 's-tune') { try { applyPrep(await N.tuneReset()); ui.toast('The next long video of each kind gets tested again'); } catch (x) {} return; }
   if (b.id === 's-prepstop') { try { applyPrep(await N.prepStop()); } catch (x) {} setTimeout(prepPoll, 1500); return; }
   if (b.id === 's-prepdel') {
     if (!delArmed) { delArmed = true; paintPrep(); setTimeout(() => { delArmed = false; paintPrep(); }, 4000); return; }

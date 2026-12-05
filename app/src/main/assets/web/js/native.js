@@ -90,6 +90,7 @@ export const N = {
   prepStop: () => call('prepStop'),
   prepStatus: () => call('prepStatus'),
   clearProxies: () => call('clearProxies'),
+  tuneReset: () => call('tuneReset'),
   notifSettings: () => { if (hasNative) window.Native.notifSettings(); },
   driveTake: (email, root, folders, prefix) => call('driveTake', email || '', root, JSON.stringify(folders), prefix),
   driveTrash: (email, root, folders, prefix) => call('driveTrash', email || '', root, JSON.stringify(folders), prefix),
@@ -108,7 +109,8 @@ const mockQueue = { waiting: 0, failed: 0, wifi: 0, done: 0 };
 
 // ---------- browser mock ----------
 const mockFiles = {};
-const mockPrep = { running: false, total: 0, made: 0, skipped: 0, failed: 0, left: 0, name: '', pct: 0, note: '', results: {}, files: [], used: 0, free: 64e9 };
+const mockPrep = { running: false, total: 0, made: 0, skipped: 0, failed: 0, left: 0, name: '', pct: 0, note: '', results: {}, files: [], used: 0, free: 64e9, notif: true,
+  learned: { 'ff8.1 1080p 60fps to 1080p 30fps': { way: 'every other frame, all cores', test: 'every other frame works (180 of 360 frames) · every frame, all cores: 20.4 s · every other frame, all cores: 10.9 s · every other frame, 6 threads: 11.6 s · fastest: every other frame, all cores (1.8x the length of the video)', speed: '1.7' } } };
 const done = (id, v, ms = 60) => setTimeout(() => window.__nativeCb(id, true, v), ms);
 const mock = {
   pickFolder(id) { done(id, 'mock://tree/DCIM-Camera'); },
@@ -167,6 +169,7 @@ const mock = {
   },
   prepStop(id) { mockPrep.running = false; mockPrep.note = 'Stopped'; done(id, JSON.parse(JSON.stringify(mockPrep))); },
   prepStatus(id) { done(id, JSON.parse(JSON.stringify(mockPrep))); },
+  tuneReset(id) { mockPrep.learned = {}; done(id, JSON.parse(JSON.stringify(mockPrep))); },
   clearProxies(id) { const n = mockPrep.used; mockPrep.used = 0; done(id, n); },
   inspect(id) { done(id, { size: 0, boxes: [], tracks: [] }); },
   findScale(id) { done(id, window.__mockScale || { codes: [] }, 100); },

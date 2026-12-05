@@ -34,7 +34,11 @@ Read this first and open only the files the task touches.
 - `Transcode` — own MediaExtractor → MediaCodec decoder → OpenGL → H.264 encoder → MediaMuxer
   (AAC copied). Tries each decoder; one that fails or returns no frames hands over to the next. `stripDv()` removes
   Dolby Vision NAL units (62/63) from start-code samples.
-- `Soft` — FFmpeg inside the app (`com.moizhassan.ffmpeg:ffmpeg-kit-16kb`, package `com.arthenica.ffmpegkit`, FFmpeg 6.0, arm64 only):
+- `Soft` — FFmpeg inside the app (since fg-26 `com.antonkarpenko:ffmpeg-kit-full:2.3.0`, package `com.antonkarpenko.ffmpegkit`, FFmpeg 8.1.3,
+  LGPL, arm64 only; before that `com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1` = FFmpeg 6.0, package `com.arthenica.ffmpegkit`. The two can't
+  be in one APK: same .so names). Speed test: `bench()` times a few decoder settings on 6 s of the first long video of each kind
+  (`kind()`: engine, 4K/1080p, 60/30 fps, target) and keeps the fastest in SharedPreferences "tune"; whole-copy speeds are recorded too
+  (`learned()`, shown in Settings, logged as kind `speed`). Baseline on FFmpeg 6.0: a 1080p60 video copied at 3.4x its length (every frame).
   `copy()` (software decode → h264_mediacodec, then libopenh264, then mpeg4), `frame()` (one JPEG, exact or key frame).
   The fallback for playback copies (`Clips.proxy`), frame grabs (`Bridge.grab`), tag frames (`Media.frameAt`) and clip cuts (`Clips.export`).
 - `PrepService` — foreground service (specialUse) + wake lock so copies keep going with the screen off. Runs the "Prepare all

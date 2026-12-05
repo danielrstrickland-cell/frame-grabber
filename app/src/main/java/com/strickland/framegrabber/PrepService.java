@@ -123,7 +123,7 @@ public class PrepService extends Service {
         }
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         return o.put("used", used).put("free", ctx.getFilesDir().getUsableSpace()).put("files", files)
-                .put("notif", nm == null || nm.areNotificationsEnabled()).put("alive", self != null);
+                .put("notif", nm == null || nm.areNotificationsEnabled()).put("alive", self != null).put("learned", Soft.learned(ctx));
     }
 
     // ---------- the service ----------
