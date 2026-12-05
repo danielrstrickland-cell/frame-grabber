@@ -199,7 +199,7 @@ export function createEditor(ui) {
   let stallTimer = 0;
   const watch = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { if (vid.readyState < 1) fallback('no picture after 8 s'); }, 8000); };
   vid.addEventListener('loadedmetadata', () => { clearTimeout(stallTimer); layout(); timeline(); $('ed-msg').hidden = true; });
-  // The tablet's web player can't show some camera files (iPhone HEVC/HDR .mov). Make a 720p playback
+  // The tablet's web player can't show some camera files (iPhone Dolby Vision/HDR .mov). Make a 1080p playback
   // copy once; photos and clips still come from the original at full resolution.
   vid.addEventListener('error', () => fallback('error ' + (vid.error ? vid.error.code : 0)));
   function fallback(why) {
@@ -210,10 +210,12 @@ export function createEditor(ui) {
     if (E.proxyTried) { showMsg('This video won\'t play here (' + code + '). Frame grabs still work: drag the timeline and tap Grab photo.'); return; }
     E.proxyTried = true;
     showMsg('Getting this video ready to play… 0%');
+    // let go of the web player's hold on the hardware decoder so the copy can use it
+    vid.removeAttribute('src'); vid.load();
     N.makeProxy(v.uri, v.id).then(r => {
       v.proxy = r.rel; save();
       if (E.video === v) { vid.src = fileUrl(r.rel, Date.now()); vid.load(); watch(); }
-    }).catch(e => showMsg('This video won\'t play here: ' + e.message + '. Frame grabs still work: drag the timeline and tap Grab photo.'));
+    }).catch(e => showMsg('This video won\'t play here: ' + e.message));
   }
   onNative('proxy', p => { if (E.video && !$('ed-msg').hidden) showMsg('Getting this video ready to play… ' + p.pct + '%'); });
   const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
@@ -329,7 +331,7 @@ export function createEditor(ui) {
     const t = vid.currentTime, id = uid('s');
     $('tp-grab').disabled = true;
     try {
-      const r = await N.grab(E.video.uri, Math.round(t * 1000), id);
+      const r = await N.grab(E.video.uri, Math.round(t * 1000), id, E.video.proxy);
       const unit = E.video.unit;
       const seq = shotsFor(unit).reduce((m, s) => Math.max(m, s.seq || 0), 0) + 1;
       const carried = visible().map(a => { const c = JSON.parse(JSON.stringify(a)); delete c.t0; delete c.t1; c.id = uid('a'); return c; });

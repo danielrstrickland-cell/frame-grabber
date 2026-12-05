@@ -18,7 +18,12 @@ import androidx.media3.effect.BitmapOverlay;
 import androidx.media3.effect.OverlayEffect;
 import androidx.media3.effect.Presentation;
 import androidx.media3.effect.TextureOverlay;
+import androidx.media3.common.Format;
+import androidx.media3.common.util.Clock;
+import androidx.media3.transformer.Codec;
 import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.DefaultAssetLoaderFactory;
+import androidx.media3.transformer.DefaultDecoderFactory;
 import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.EditedMediaItem;
 import androidx.media3.transformer.EditedMediaItemSequence;
@@ -240,28 +245,74 @@ public final class Clips {
         }
     }
 
-    /** A 720p H.264 copy for smooth playback when the tablet's web player can't show the original (HEVC, HDR, .mov). */
+    /**
+     * An H.264 copy for smooth playback when the tablet's web player can't show the original (iPhone
+     * Dolby Vision / HDR .mov). Full resolution up to 1080p so a photo grabbed from it is still sharp.
+     */
     static void proxy(Context ctx, Uri uri, File out, Done done) {
         try {
             out.getParentFile().mkdirs();
-            EditedMediaItem edited = new EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                    .setEffects(new Effects(ImmutableList.of(), ImmutableList.of(Presentation.createForHeight(720))))
-                    .build();
-            Composition comp = new Composition.Builder(new EditedMediaItemSequence(edited))
-                    .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-                    .build();
+            int w = 1920, h = 1080; double fps = 30;
+            android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+            try {
+                r.setDataSource(ctx, uri);
+                w = Integer.parseInt(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+                h = Integer.parseInt(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+                String fr = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE);
+                if (fr != null) fps = Double.parseDouble(fr);
+            } catch (Exception ignored) {
+            } finally { try { r.release(); } catch (Exception ignored) {} }
+            final boolean big = Math.min(w, h) > 1080;
+            final int sw = big ? (w >= h ? w * 1080 / h : 1080) : w, sh = big ? (w >= h ? 1080 : h * 1080 / w) : h;
+            int bitrate = (int) Math.min(40_000_000L, Math.max(12_000_000L, (long) (sw * (long) sh * Math.min(60, Math.max(24, fps)) * 0.1)));
+            run(ctx, hdrMode -> {
+                EditedMediaItem.Builder eb = new EditedMediaItem.Builder(MediaItem.fromUri(uri));
+                if (big) eb.setEffects(new Effects(ImmutableList.of(), ImmutableList.of(Presentation.createForHeight(1080))));
+                return new Composition.Builder(new EditedMediaItemSequence(eb.build())).setHdrMode(hdrMode).build();
+            }, bitrate, out, done);
+        } catch (Exception e) {
+            done.fail(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    interface CompMaker { Composition make(int hdrMode) throws Exception; }
+
+    /** HDR handling to try in order: proper tone-mapping first, then reading the HDR picture as plain video. */
+    private static final int[] HDR_MODES = { Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
+            Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR };
+
+    /** Runs an H.264 export, retrying with the next HDR mode if one fails. Main thread only. */
+    static void run(Context ctx, CompMaker mk, int bitrate, File out, Done done) { attempt(ctx, mk, bitrate, out, done, 0, null); }
+
+    private static void attempt(Context ctx, CompMaker mk, int bitrate, File out, Done done, int i, String firstErr) {
+        final Handler h = new Handler(Looper.getMainLooper());
+        final boolean[] over = {false};
+        try {
+            Composition comp = mk.make(HDR_MODES[i]);
             Transformer tr = new Transformer.Builder(ctx)
                     .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .setAssetLoaderFactory(new DefaultAssetLoaderFactory(ctx, decoders(ctx), Clock.DEFAULT))
+                    .setEncoderFactory(new DefaultEncoderFactory.Builder(ctx)
+                            .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                            .setEnableFallback(true)
+                            .build())
                     .addListener(new Transformer.Listener() {
-                        @Override public void onCompleted(Composition c, ExportResult r) { done.ok(out); }
-                        @Override public void onError(Composition c, ExportResult r, ExportException e) { done.fail(e.getMessage() == null ? "Could not convert" : e.getMessage()); }
+                        @Override public void onCompleted(Composition c, ExportResult r) { over[0] = true; done.ok(out); }
+                        @Override public void onError(Composition c, ExportResult r, ExportException e) {
+                            over[0] = true;
+                            String msg = e.getMessage() == null ? "Could not convert" : e.getMessage();
+                            android.util.Log.w("FG.Clips", "export attempt " + i + " failed", e);
+                            out.delete();
+                            if (i + 1 < HDR_MODES.length) h.post(() -> attempt(ctx, mk, bitrate, out, done, i + 1, firstErr == null ? msg : firstErr));
+                            else done.fail(shortErr(firstErr == null ? msg : firstErr));
+                        }
                     })
                     .build();
             tr.start(comp, out.getAbsolutePath());
-            Handler h = new Handler(Looper.getMainLooper());
             ProgressHolder ph = new ProgressHolder();
             h.postDelayed(new Runnable() {
                 @Override public void run() {
+                    if (over[0]) return;
                     int state = tr.getProgress(ph);
                     if (state == Transformer.PROGRESS_STATE_NOT_STARTED) return;
                     if (state == Transformer.PROGRESS_STATE_AVAILABLE) done.progress(ph.progress);
@@ -271,6 +322,36 @@ public final class Clips {
         } catch (Exception e) {
             done.fail(e.getMessage() == null ? e.toString() : e.getMessage());
         }
+    }
+
+    /** Keeps an error readable on screen: the codec dump is long. */
+    static String shortErr(String m) {
+        if (m == null) return "Could not convert";
+        int c = m.indexOf("CodecInfo{");
+        if (c >= 0) {
+            java.util.regex.Matcher mm = java.util.regex.Pattern.compile("name=([\\w.]+)").matcher(m);
+            return m.substring(0, c).trim() + (mm.find() ? " (" + mm.group(1) + ")" : "");
+        }
+        return m.length() > 220 ? m.substring(0, 220) + "…" : m;
+    }
+
+    /**
+     * iPhone HDR video is Dolby Vision profile 8 with an ordinary HEVC (HLG) picture inside. Tablets
+     * without a Dolby Vision decoder get handed the HEVC decoder but with the Dolby Vision profile
+     * number, which it rejects. Read it as plain HEVC instead, and allow falling back to other decoders.
+     */
+    static Codec.DecoderFactory decoders(Context ctx) {
+        final DefaultDecoderFactory def = new DefaultDecoderFactory.Builder(ctx).setEnableDecoderFallback(true).build();
+        return new Codec.DecoderFactory() {
+            @Override public Codec createForAudioDecoding(Format f) throws ExportException { return def.createForAudioDecoding(f); }
+            @Override public Codec createForVideoDecoding(Format f, android.view.Surface s, boolean toneMap) throws ExportException {
+                if (MimeTypes.VIDEO_DOLBY_VISION.equals(f.sampleMimeType) || (f.codecs != null && f.codecs.matches("(?i)^dv(h1|he|a1|av)\\..*"))) {
+                    String base = f.codecs != null && f.codecs.matches("(?i)^dv(a1|av)\\..*") ? MimeTypes.VIDEO_H264 : MimeTypes.VIDEO_H265;
+                    f = f.buildUpon().setSampleMimeType(base).setCodecs(null).build();
+                }
+                return def.createForVideoDecoding(f, s, toneMap);
+            }
+        };
     }
 
     /**
@@ -288,39 +369,21 @@ public final class Clips {
                     .setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs((long) (t0 * 1000)).setEndPositionMs((long) (t1 * 1000)).build())
                     .build();
-            MarkOverlay overlay = new MarkOverlay(parse(job.optJSONArray("anns")), W, H, t0, job.optLong("startMs"),
-                    job.optString("unit"), job.optString("corner", "tr"), job.optBoolean("logo", true), job.optBoolean("dateOn", true), job.optString("stamp"));
-            ImmutableList<TextureOverlay> overlays = ImmutableList.of(overlay);
-            EditedMediaItem edited = new EditedMediaItem.Builder(item)
-                    .setEffects(new Effects(ImmutableList.of(), ImmutableList.of(new OverlayEffect(overlays))))
-                    .build();
-            Composition comp = new Composition.Builder(new EditedMediaItemSequence(edited))
-                    .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-                    .build();
             double fps = job.optDouble("fps", 30);
             if (fps <= 1) fps = 30;
             int bitrate = (int) Math.min(80_000_000L, Math.max(12_000_000L, (long) (W * (long) H * fps * 0.14)));
-            Transformer tr = new Transformer.Builder(ctx)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264)
-                    .setEncoderFactory(new DefaultEncoderFactory.Builder(ctx)
-                            .setRequestedVideoEncoderSettings(new VideoEncoderSettings.Builder().setBitrate(bitrate).build())
-                            .build())
-                    .addListener(new Transformer.Listener() {
-                        @Override public void onCompleted(Composition c, ExportResult r) { done.ok(out); }
-                        @Override public void onError(Composition c, ExportResult r, ExportException e) { done.fail(e.getMessage() == null ? "Export failed" : e.getMessage()); }
-                    })
-                    .build();
-            tr.start(comp, out.getAbsolutePath());
-            Handler h = new Handler(Looper.getMainLooper());
-            ProgressHolder ph = new ProgressHolder();
-            h.postDelayed(new Runnable() {
-                @Override public void run() {
-                    int state = tr.getProgress(ph);
-                    if (state == Transformer.PROGRESS_STATE_NOT_STARTED) return;
-                    if (state == Transformer.PROGRESS_STATE_AVAILABLE) done.progress(ph.progress);
-                    h.postDelayed(this, 700);
-                }
-            }, 700);
+            final int fW = W, fH = H;
+            final JSONArray anns = job.optJSONArray("anns");
+            // a fresh overlay per attempt: it remembers the first frame's timestamp
+            run(ctx, hdrMode -> {
+                MarkOverlay overlay = new MarkOverlay(parse(anns), fW, fH, t0, job.optLong("startMs"),
+                        job.optString("unit"), job.optString("corner", "tr"), job.optBoolean("logo", true), job.optBoolean("dateOn", true), job.optString("stamp"));
+                ImmutableList<TextureOverlay> overlays = ImmutableList.of(overlay);
+                EditedMediaItem edited = new EditedMediaItem.Builder(item)
+                        .setEffects(new Effects(ImmutableList.of(), ImmutableList.of(new OverlayEffect(overlays))))
+                        .build();
+                return new Composition.Builder(new EditedMediaItemSequence(edited)).setHdrMode(hdrMode).build();
+            }, bitrate, out, done);
         } catch (Exception e) {
             done.fail(e.getMessage() == null ? e.toString() : e.getMessage());
         }

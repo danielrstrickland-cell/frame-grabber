@@ -118,10 +118,18 @@ public class Bridge {
         bg(scan, cb, () -> Media.probe(act, Uri.parse(uri)));
     }
 
-    @JavascriptInterface public void grab(String cb, String uri, double timeMs, String shotId) {
+    @JavascriptInterface public void grab(String cb, String uri, double timeMs, String shotId, String proxyRel) {
         bg(io, cb, () -> {
             File out = new File(files(), "frames/" + safe(shotId) + ".jpg");
-            JSONObject o = Media.grab(act, Uri.parse(uri), (long) timeMs, out);
+            JSONObject o;
+            try {
+                o = Media.grab(act, Uri.parse(uri), (long) timeMs, out);
+            } catch (Exception e) {
+                // the original can't be decoded here (e.g. Dolby Vision): take it from the playback copy
+                File px = proxyRel == null || proxyRel.isEmpty() || proxyRel.contains("..") ? null : new File(files(), proxyRel);
+                if (px == null || !px.isFile()) throw e;
+                o = Media.grab(act, Uri.fromFile(px), (long) timeMs, out);
+            }
             o.put("file", "frames/" + safe(shotId) + ".jpg");
             return o;
         });
