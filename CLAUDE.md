@@ -77,6 +77,11 @@ Read this first and open only the files the task touches.
 - `js/building.js` — three.js site and building: styles (realistic/clean/night), auto quality tiers, live sun
   (`sunDir`), ocean/beach/road/palms/pool/neighbors, unit tiles per drop, view modes (status/repairs/heat/pins),
   swing stage rigs, wind arrow, cutaway, replay, fly-to, `snapshot()` for report covers.
+  Style `showcase` (fg-28): three's `Sky` shader (vendor/Sky.js) lights the scene through a PMREM environment (`setSky`), exposure .36,
+  bumpy stucco and reflecting water from generated normal maps (`normalTex`, `wrapNoise`), framed glass (`paneTex`), picket railings,
+  painted-in shading under balcony slabs and around the footprint (`shadeMat`, `foot`), feathered palms (`fronds2`), slow auto-turn, labels
+  hidden, natural facade when the view is Status. A screen-space AO pass (GTAO) was tried and removed: no visible shading at this scale.
+  `window.__bld.lookFrom(pos, target)` places the camera for stills.
 - `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
   walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
 - `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.

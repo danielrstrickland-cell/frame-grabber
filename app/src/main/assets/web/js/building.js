@@ -2,6 +2,7 @@
 // +x north, +z east (S Ocean Blvd and the ocean), -z west (Intracoastal). Feet.
 import * as THREE from '../vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
+import { Sky } from '../vendor/Sky.js';
 import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today } from './state.js';
 import { P, OUTLINE, DROPS, FLOOR_H, inside, dropWall } from './plan.js';
 export { DROPS };
@@ -29,6 +30,30 @@ function canvasTex(w, h, draw) {
   draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
+}
+
+/** A tiling bump (normal) texture from a height function of u, v in 0..1 that wraps. */
+function normalTex(size, height, strength) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d'), img = g.createImageData(size, size), H = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) H[y * size + x] = height(x / size, y / size);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dx = (H[y * size + (x + 1) % size] - H[y * size + (x + size - 1) % size]) * strength;
+    const dy = (H[((y + 1) % size) * size + x] - H[((y + size - 1) % size) * size + x]) * strength;
+    const l = Math.hypot(dx, dy, 1), i = (y * size + x) * 4;
+    img.data[i] = (-dx / l * .5 + .5) * 255; img.data[i + 1] = (-dy / l * .5 + .5) * 255; img.data[i + 2] = (1 / l * .5 + .5) * 255; img.data[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  return t;
+}
+/** Smooth noise that wraps, for stucco and asphalt. */
+function wrapNoise(cells, seed) {
+  const r = new Float32Array(cells * cells); let s = seed;
+  for (let i = 0; i < r.length; i++) { s = (s * 16807) % 2147483647; r[i] = s / 2147483647; }
+  const at = (x, y) => r[((y % cells + cells) % cells) * cells + ((x % cells + cells) % cells)];
+  return (u, v) => { const x = u * cells, y = v * cells, x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    return (at(x0, y0) * (1 - sx) + at(x0 + 1, y0) * sx) * (1 - sy) + (at(x0, y0 + 1) * (1 - sx) + at(x0 + 1, y0 + 1) * sx) * sy; };
 }
 
 export function createBuilding(host, { onPick, onDrop, onStage }) {
@@ -75,6 +100,60 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     Array.from({ length: 900 }, (_, i) => { const t = Math.random() * Math.PI * 2, p = Math.random() * .45 + .08; const k = i % 3; return k === 0 ? Math.cos(t) * Math.cos(p) * 1300 : k === 1 ? Math.sin(p) * 1300 : Math.sin(t) * Math.cos(p) * 1300; }), 3)),
     new THREE.PointsMaterial({ color: 0xffffff, size: 2.2, sizeAttenuation: false, fog: false }));
   scene.add(stars);
+
+  // ---------- showcase style: a real sky that lights the scene and shows in the glass and the water ----------
+  const sky2 = new Sky(); sky2.scale.setScalar(2400); sky2.material.depthTest = false; sky2.renderOrder = -10; sky2.frustumCulled = false; sky2.visible = false;
+  scene.add(sky2);
+  const envScene = new THREE.Scene(), skyEnv = new Sky(); skyEnv.scale.setScalar(1000); envScene.add(skyEnv);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  let envRT = null, envKey = '';
+  function setSky(dir, low) {
+    const key = dir.map(v => v.toFixed(2)).join();
+    [sky2, skyEnv].forEach(k => {
+      const u = k.material.uniforms;
+      u.turbidity.value = 2.6 + 3 * (1 - low); u.rayleigh.value = 1.1 + 1.6 * (1 - low); u.mieCoefficient.value = .004; u.mieDirectionalG.value = .82;
+      u.sunPosition.value.set(dir[0], dir[1], dir[2]);
+    });
+    if (key === envKey && envRT) return;
+    envKey = key;
+    const old = envRT;
+    envRT = pmrem.fromScene(envScene, 0, 1, 3000);
+    scene.environment = envRT.texture;
+    if (old) old.dispose();
+  }
+  const w1 = wrapNoise(6, 11), w2 = wrapNoise(13, 5), w3 = wrapNoise(29, 3), w4 = wrapNoise(61, 17);
+  // wind-blown chop: stretched one way, several sizes on top of each other so it doesn't read as a pattern
+  const waveN = normalTex(512, (u, v) => w1(u, v * 2) * 1.0 + w2(u * 2, v * 3) * .6 + w3(u, v * 2) * .34 + w4(u, v) * .18, 10);
+  const waveN2 = waveN.clone(); waveN.repeat.set(9, 4); waveN2.repeat.set(9, 3);
+  const water2 = new THREE.MeshStandardMaterial({ color: 0x0c4a66, roughness: .06, metalness: 0, normalMap: waveN, normalScale: new THREE.Vector2(.5, .5), envMapIntensity: 1.3 });
+  const water3 = new THREE.MeshStandardMaterial({ color: 0x1a5f73, roughness: .08, metalness: 0, normalMap: waveN2, normalScale: new THREE.Vector2(.3, .3), envMapIntensity: 1.3 });
+  const n1 = wrapNoise(64, 7), n2 = wrapNoise(16, 99);
+  const envDim = m => { if (m && m.isMeshStandardMaterial && !m.userData.keepEnv) m.envMapIntensity = style === 'showcase' ? .8 : 1; };
+  const stuccoN = normalTex(256, (u, v) => n1(u, v) * .7 + n2(u, v) * .5, 3.2); stuccoN.repeat.set(.11, .11);
+  const roughN = normalTex(128, (u, v) => n1(u, v), 1.2); roughN.repeat.set(90, 6);
+  // window textures: bronze frames around dark glass. frames are rough, glass is a mirror for the sky
+  function paneTex(panes, rough) {
+    const t = canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = rough ? '#101010' : '#141d24'; g.fillRect(0, 0, w, h);
+      g.fillStyle = rough ? '#9a9a9a' : '#3d3026';
+      const b = 9; g.fillRect(0, 0, w, b); g.fillRect(0, h - b, w, b); g.fillRect(0, 0, b, h); g.fillRect(w - b, 0, b, h);
+      for (let i = 1; i < panes; i++) g.fillRect(w * i / panes - 4, 0, 8, h);
+      if (!rough) { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(255,255,255,.07)'); gr.addColorStop(1, 'rgba(0,0,0,.18)'); g.fillStyle = gr; g.fillRect(b, b, w - 2 * b, h - 2 * b); }
+    });
+    if (rough) t.colorSpace = THREE.NoColorSpace;
+    return t;
+  }
+  const glassShow = n => { const m = new THREE.MeshStandardMaterial({ map: paneTex(n, false), roughnessMap: paneTex(n, true), roughness: 1, metalness: .9, envMapIntensity: 2.4 }); m.userData.keepEnv = true; return m; };
+  water2.userData.keepEnv = water3.userData.keepEnv = true;
+  const glass2 = glassShow(2), glass4 = glassShow(4), glass1 = glassShow(1);
+  // railing: white pickets you can see through
+  const picketTex = canvasTex(64, 64, (g, w, h) => { g.clearRect(0, 0, w, h); g.fillStyle = '#fff'; for (let i = 0; i < 4; i++) g.fillRect(i * 16 + 5, 0, 5, h); g.fillRect(0, h - 5, w, 5); });
+  const picketMats = {};
+  const picket = wid => { const k = Math.round(wid); if (!picketMats[k]) { const t = picketTex.clone(); t.needsUpdate = true; t.repeat.set(Math.max(1, k / 1.6), 1); picketMats[k] = new THREE.MeshStandardMaterial({ map: t, alphaTest: .5, side: THREE.DoubleSide, roughness: .45, metalness: .2 }); } return picketMats[k]; };
+  // soft shading where surfaces meet, painted in: under each balcony's slab and on the ground around the building
+  const shadeTex = canvasTex(8, 64, (g, w, h) => { const gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, 'rgba(0,0,0,.62)'); gr.addColorStop(.45, 'rgba(0,0,0,.22)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.clearRect(0, 0, w, h); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
+  const shadeMat = new THREE.MeshBasicMaterial({ map: shadeTex, transparent: true, depthWrite: false, fog: false });
+  const sideShade = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .16, depthWrite: false });
 
   // ---------- site ----------
   const site = new THREE.Group(); scene.add(site);
@@ -221,6 +300,34 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   });
   trunks.castShadow = fronds.castShadow = true;
   site.add(trunks, fronds);
+  // showcase palms: feathered fronds that arch and droop, two rings per crown
+  const leafTex = canvasTex(64, 256, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    for (let i = 0; i < 46; i++) {
+      const t = i / 46, y = h - 8 - t * (h - 16), len = (w / 2 - 2) * Math.sin(Math.PI * Math.min(1, t * 1.15 + .12)) * (1 - t * .35);
+      g.strokeStyle = `hsl(${104 + (i % 5) * 4},${46 + (i % 3) * 6}%,${24 + (i % 4) * 4}%)`; g.lineWidth = 3.4;
+      [-1, 1].forEach(sd => { g.beginPath(); g.moveTo(w / 2, y); g.lineTo(w / 2 + sd * len, y - 13); g.stroke(); });
+    }
+    g.strokeStyle = '#5d7a35'; g.lineWidth = 3; g.beginPath(); g.moveTo(w / 2, h); g.lineTo(w / 2, 6); g.stroke();
+  });
+  leafTex.wrapS = leafTex.wrapT = THREE.ClampToEdgeWrapping;
+  const leafGeo = new THREE.PlaneGeometry(4.6, 15, 1, 7); leafGeo.translate(0, 7.5, 0); leafGeo.rotateY(Math.PI / 2);
+  { const pos = leafGeo.attributes.position; for (let i = 0; i < pos.count; i++) { const t = pos.getY(i) / 15; pos.setX(i, pos.getX(i) - t * t * 5.2); pos.setY(i, pos.getY(i) * (1 - .22 * t * t)); } leafGeo.computeVertexNormals(); }
+  const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, alphaTest: .4, side: THREE.DoubleSide, roughness: .7 });
+  const FR = 15;
+  const fronds2 = new THREE.InstancedMesh(leafGeo, leafMat, palmSpots.length * FR);
+  fronds2.customDepthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: leafTex, alphaTest: .4 });
+  palmSpots.forEach(([x, z], i) => {
+    const hgt = 26 + (i * 7 % 12), lean = ((i * 13) % 10 - 5) * .012;
+    for (let k = 0; k < FR; k++) {
+      const ring = k % 3, yaw = k / FR * Math.PI * 2 + i * 1.7 + ring * .4, tilt = [.38, .82, 1.28][ring] + ((k * 7 + i) % 5) * .05;
+      const sc = [.82, 1, 1.08][ring] * (1 + ((i + k) % 4) * .05);
+      m4.compose(v3.set(x + lean * hgt, hgt - .6, z + lean * .6 * hgt), new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, tilt, 'YXZ')), new THREE.Vector3(sc, sc, sc));
+      fronds2.setMatrixAt(i * FR + k, m4);
+    }
+  });
+  fronds2.castShadow = true; fronds2.visible = false;
+  site.add(fronds2);
   // shrubs along the foundation
   const shrubPts = [];
   OUTLINE.forEach((p0, i) => {
@@ -258,6 +365,17 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const body = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: bodyH, bevelEnabled: false }), [roofMat, wallMat]);
   body.rotation.x = -Math.PI / 2; body.castShadow = body.receiveShadow = true;
   scene.add(body);
+  // a soft dark edge on the ground where the building meets it
+  const footTex = canvasTex(512, 512, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    const pts = OUTLINE.map(([x, y]) => P(x, y)), k = w / 520; // 520 ft square around the middle of the site
+    g.save(); g.translate(w / 2, h / 2); g.shadowColor = 'rgba(0,0,0,.85)'; g.shadowBlur = 22; g.fillStyle = 'rgba(0,0,0,.55)';
+    g.beginPath(); pts.forEach(([a, b], i) => i ? g.lineTo(a * k, b * k) : g.moveTo(a * k, b * k)); g.closePath(); g.fill(); g.restore();
+  });
+  footTex.wrapS = footTex.wrapT = THREE.ClampToEdgeWrapping;
+  const foot = new THREE.Mesh(new THREE.PlaneGeometry(520, 520), new THREE.MeshBasicMaterial({ map: footTex, transparent: true, depthWrite: false }));
+  foot.rotation.x = -Math.PI / 2; foot.position.y = .12; foot.visible = false; foot.renderOrder = 1;
+  scene.add(foot);
   const lineMat = new THREE.LineBasicMaterial({ color: 0xbdb7aa, clippingPlanes: [clip] });
   for (let f = 1; f < FLOORS; f++) {
     const pts = OUTLINE.concat([OUTLINE[0]]).map(([x, y]) => { const [a, b] = P(x, y); return new THREE.Vector3(a, f * FLOOR_H, b); });
@@ -311,7 +429,8 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   let style = 'realistic', viewMode = 'status', selected = null, setupMode = false, stageMode = false, cutFloor = FLOORS, replayAt = null;
   const tmat = (hex, glow) => {
     const k = hex + (glow ? 'g' : '') + style;
-    return tileMats[k] = tileMats[k] || new THREE.MeshStandardMaterial({ color: hex, roughness: .6, emissive: glow || style === 'night' ? hex : 0x000000, emissiveIntensity: style === 'night' ? .55 : glow ? .35 : 0 });
+    if (!tileMats[k]) { tileMats[k] = new THREE.MeshStandardMaterial({ color: hex, roughness: .6, emissive: glow || style === 'night' ? hex : 0x000000, emissiveIntensity: style === 'night' ? .55 : glow ? .35 : 0 }); envDim(tileMats[k]); }
+    return tileMats[k];
   };
   const slabMat = new THREE.MeshStandardMaterial({ color: 0xf6f4ef, roughness: .85 });
   const glassMat = new THREE.MeshStandardMaterial({ color: 0x2b3a46, roughness: .12, metalness: .55 }); // dark bronze frames, tinted glass
@@ -351,6 +470,7 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   const geoCache = {};
   const box = (w, h, d) => { const k = w.toFixed(2) + 'x' + h + 'x' + d; return geoCache[k] = geoCache[k] || new THREE.BoxGeometry(w, h, d); };
   const pinGeo = new THREE.SphereGeometry(.9, 10, 8);
+  const plane = (w, h) => { const k = 'p' + w.toFixed(2) + 'x' + h.toFixed(2); return geoCache[k] = geoCache[k] || new THREE.PlaneGeometry(w, h); };
   const unitSpots = {};
   function rebuild() {
     tiles.clear(); labels.clear(); pins.clear();
@@ -379,20 +499,28 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
             m.rotation.y = rot; m.userData = ud; if (shadow) m.castShadow = true; tiles.add(m);
           };
           const sel = selected === unit;
+          // showcase with nothing to report: the building as it looks, no status colours
+          const natural = style === 'showcase' && viewMode === 'status' && !sel && !setupMode && !stageMode;
+          const showG = style === 'showcase';
           if (balcony) {
             put(new THREE.Mesh(box(Math.max(.5, w), .7, 5.5), slabMat), 0, 2.75, .35, true);
-            put(new THREE.Mesh(box(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : glassMat), 0, .25, FLOOR_H / 2);
+            put(new THREE.Mesh(box(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : showG ? (w > 16 ? glass4 : glass2) : glassMat), 0, .25, FLOOR_H / 2);
             // side knee walls and the front railing in the unit's colour
+            if (showG) {
+              // the slab above keeps the top of the opening in shade; the side walls a little too
+              const sh = new THREE.Mesh(plane(Math.max(.5, w - 1.3), FLOOR_H * .62), shadeMat); put(sh, 0, .46, FLOOR_H - FLOOR_H * .31 - .35);
+              const fl = new THREE.Mesh(plane(Math.max(.5, w - 1.3), 3.4), sideShade); fl.rotation.x = -Math.PI / 2; put(fl, 0, 1.9, .72); fl.rotation.set(-Math.PI / 2, 0, -rot);
+            }
             put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), -w / 2 + .3, 2.75, 2.45, true);
             put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), w / 2 - .3, 2.75, 2.45, true);
-            put(new THREE.Mesh(box(Math.max(.5, w - 1.2), 3.1, .3), tmat(col, sel)), 0, 5.35, 2.35);
+            put(new THREE.Mesh(box(Math.max(.5, w - 1.2), 3.1, natural ? .08 : .3), natural ? picket(w) : tmat(col, sel)), 0, 5.35, 2.35);
             put(new THREE.Mesh(box(Math.max(.5, w - 1.2), .4, .55), railMat), 0, 5.35, 3.95); // white top rail
           } else {
-            put(new THREE.Mesh(box(Math.max(.5, w), FLOOR_H - 2.2, .3), tmat(col, sel)), 0, .2, FLOOR_H / 2);
+            if (!natural) put(new THREE.Mesh(box(Math.max(.5, w), FLOOR_H - 2.2, .3), tmat(col, sel)), 0, .2, FLOOR_H / 2);
             const cols = w > 14 ? 2 : 1, cw = Math.min(5.5, (w - 2) / cols - 1.2);
             for (let c = 0; c < cols; c++) {
               const along = cols === 1 ? 0 : (c === 0 ? -w / 4 : w / 4);
-              put(new THREE.Mesh(box(Math.max(.8, cw), FLOOR_H - 4.6, .3), style === 'night' && ((f + c + +drop) % 3) ? litMat : glassMat), along, .45, FLOOR_H / 2 + .3);
+              put(new THREE.Mesh(box(Math.max(.8, cw), FLOOR_H - 4.6, .3), style === 'night' && ((f + c + +drop) % 3) ? litMat : showG ? (cw > 4 ? glass2 : glass1) : glassMat), along, .45, FLOOR_H / 2 + .3);
             }
           }
           // photo pins: one marker per photo, spread across the unit
@@ -498,7 +626,8 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     const size = [512, 1024, 2048, 4096][level];
     if (sun.shadow.mapSize.x !== size) { sun.shadow.mapSize.set(size, size); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
     waterUni.waves.value = level >= 2 ? 1 : 0;
-    sky.visible = level >= 1 && style !== 'clean';
+    sky.visible = level >= 1 && style !== 'clean' && style !== 'showcase';
+    sky2.visible = style === 'showcase';
     fronds.count = level === 0 ? palmSpots.length * 5 : palmSpots.length * 8;
     shrubs.visible = level >= 1;
     lounge.visible = umb.visible = level >= 1;
@@ -524,6 +653,24 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     }
     [ground.material, wallMat, beach.material, road.material, pave, deck.material].forEach(m => { m.needsUpdate = true; });
     stars.visible = night;
+    const show = style === 'showcase';
+    // showcase: real sky and reflections, bumpy stucco, reflecting water, a slow turn until you touch it; labels put away
+    if (!show) scene.environment = null;
+    ocean.material = show ? water2 : waterMat; lagoon.material = show ? water3 : waterMat;
+    wallMat.normalMap = show ? stuccoN : null; wallMat.normalScale.set(.45, .45);
+    if (show) { wallMat.color.set(0xf1ece2); road.material.normalMap = roughN; road.material.normalScale.set(.25, .25); ground.material.color.set(0xa9bb98); }
+    else { road.material.normalMap = null; }
+    job.visible = on('jobsite') && !show;
+    scene.traverse(o => { if (o.material) [].concat(o.material).forEach(envDim); });
+    [slabMat, railMat, glassMat, litMat].forEach(envDim);
+    [wallMat, road.material, pave].forEach(m => { m.needsUpdate = true; });
+    labels.visible = marks.visible = windGroup.visible = !show;
+    foot.visible = show;
+    fronds2.visible = show; fronds.visible = !show;
+    shrubs.material.flatShading = !show; shrubs.material.color.set(show ? 0x365f2c : 0x4d7a3c); shrubs.material.needsUpdate = true;
+    M('frond').color.set(0x3f7a35);
+    sun.shadow.radius = show ? 2.2 : 1;
+    controls.autoRotate = show; controls.autoRotateSpeed = .35;
     Object.keys(tileMats).forEach(k => delete tileMats[k]);
     updateSun();
     applyQuality();
@@ -546,6 +693,15 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     hemi.color.set(night ? 0x34406a : 0xffffff);
     fill.intensity = night ? .15 : .45;
     renderer.toneMappingExposure = night ? .9 : 1.05;
+    if (style === 'showcase') {
+      const l = Math.hypot(d.x, up, d.z);
+      setSky([d.x / l, up / l, d.z / l], low);
+      renderer.toneMappingExposure = .36;
+      sun.intensity = 2.4 + 5.6 * low; hemi.intensity = .16; hemi.color.set(0xcfe0ff); fill.intensity = 0;
+      const k = Math.min(1, low * 2.2), haze = new THREE.Color(0xf0c8a4).lerp(new THREE.Color(0xb9d2ea), k * k * (3 - 2 * k)); // warm near sunrise and sunset, blue-white by day
+      scene.background = haze; scene.fog = new THREE.Fog(haze, 800, 2600);
+      return;
+    }
     if (!clean) {
       const top = night ? 0x050a18 : day ? new THREE.Color().setHSL(.58, .55, .3 + .25 * low) : new THREE.Color(0x1a2240);
       const bottom = night ? 0x1a2238 : day ? new THREE.Color().setHSL(.08 + .48 * low, .55, .62 + .2 * low) : new THREE.Color(0x3a3050);
@@ -601,6 +757,9 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
   let lastPoke = performance.now();
   const poke = () => { lastPoke = performance.now(); };
   controls.addEventListener('change', poke);
+  let lastTouch = 0;
+  controls.addEventListener('start', () => { controls.autoRotate = false; lastTouch = performance.now(); });
+  controls.addEventListener('end', () => { lastTouch = performance.now(); });
   let frames = 0, tAcc = 0, lastT = performance.now(), slowRun = 0, fastRun = 0, running = true;
   const clock = new THREE.Clock();
   function loop() {
@@ -617,6 +776,13 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
       if (k >= 1) fly = null; poke();
     }
     waterUni.t.value = clock.getElapsedTime();
+    if (style === 'showcase') {
+      const t = clock.getElapsedTime();
+      waveN.offset.set(t * .012, t * .02); waveN2.offset.set(-t * .008, t * .011);
+      // the slow turn stops when you take hold and comes back after a quiet while
+      if (!controls.autoRotate && now - lastTouch > 12000 && !selected) controls.autoRotate = true;
+      if (controls.autoRotate) poke();
+    }
     controls.update();
     renderer.render(scene, camera);
     frames++;
@@ -655,6 +821,8 @@ export function createBuilding(host, { onPick, onDrop, onStage }) {
     setReplay(ms) { replayAt = ms; rebuild(); poke(); },
     setWind(w) { wind = w; buildWind(); poke(); },
     sunNow() { updateSun(); poke(); },
+    /** Put the camera somewhere (for stills and tests). */
+    lookFrom(p, t) { controls.autoRotate = false; lastTouch = performance.now() + 1e9; camera.position.set(p[0], p[1], p[2]); controls.target.set(t[0], t[1], t[2]); poke(); },
     resetView() { flyTo(new THREE.Vector3(0, 18, 0), new THREE.Vector3(-250, 210, 300)); },
     /** A still of the building with this unit picked out, as a JPEG data URL. */
     snapshot(u) {

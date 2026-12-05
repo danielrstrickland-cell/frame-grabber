@@ -97,6 +97,7 @@ async function ensureBuilding() {
       onDrop: drop => editDrop(drop),
       onStage: drop => stageSheet(drop),
     });
+    window.__bld = building; // for stills and tests
     building.onQuality(() => renderBar());
   } catch (e) {
     $('b3d').innerHTML = '<p class="hint" style="padding:16px;color:#fff">3D view could not start on this device: ' + esc(e.message) + '</p>';
@@ -112,7 +113,7 @@ function renderBar() {
   const q = building ? building.quality() : '';
   $('b-bar').innerHTML = (views.length > 1 ? views.map(([k, l]) => `<button data-view="${k}" class="${viewMode === k ? 'on' : ''}">${l}</button>`).join('') : '')
     + '<span class="sp"></span>'
-    + (on('styles') ? `<span class="seg">${[['realistic', 'Realistic'], ['clean', 'Clean'], ['night', 'Night']].map(([k, l]) => `<button data-style="${k}" class="${st.style === k ? 'on' : ''}">${l}</button>`).join('')}</span>
+    + (on('styles') ? `<span class="seg">${[['realistic', 'Realistic'], ['clean', 'Clean'], ['night', 'Night'], ['showcase', 'Showcase']].map(([k, l]) => `<button data-style="${k}" class="${st.style === k ? 'on' : ''}">${l}</button>`).join('')}</span>
       <select id="b-q" aria-label="Quality">${[['auto', 'Auto' + (st.quality === 'auto' && q ? ' · ' + q : '')], ['low', 'Low'], ['med', 'Medium'], ['high', 'High'], ['ultra', 'Ultra']].map(([k, l]) => `<option value="${k}"${st.quality === k ? ' selected' : ''}>${l}</option>`).join('')}</select>` : '');
   const L = {
     status: '<span><i class="lg done"></i>done</span><span><i class="lg progress"></i>in progress</span><span><i class="lg none"></i>not started</span><span><i class="lg unknown"></i>stack not set</span>',
@@ -777,7 +778,7 @@ function renderSettings() {
     <div class="field"><label for="s-co">Company</label><input id="s-co" value="${esc(st.company)}"></div>
     <div class="field"><label for="s-addr">Address line</label><input id="s-addr" value="${esc(st.address)}"></div></div>`));
   html.push(sec('model', 'Building model', 'style, quality, sun, wind', `<div class="card"><h3>Look</h3>
-    <div class="row wrap">${[['realistic', 'Realistic'], ['clean', 'Clean model'], ['night', 'Night']].map(([k, l]) => `<button data-mstyle="${k}" class="${m.style === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="row wrap">${[['realistic', 'Realistic'], ['clean', 'Clean model'], ['night', 'Night'], ['showcase', 'Showcase']].map(([k, l]) => `<button data-mstyle="${k}" class="${m.style === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="field"><label for="s-q">Quality</label><select id="s-q">${[['auto', 'Auto: as high as stays smooth'], ['low', 'Low: saves battery'], ['med', 'Medium'], ['high', 'High: shadows, moving water'], ['ultra', 'Ultra: sharpest shadows']].map(([k, l]) => `<option value="${k}"${m.quality === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
     <div class="card"><h3>Sun</h3><div class="sw"><span>Shadows follow the real time of day</span>${tog('sunLive', m.sunLive, 'data-m')}</div>
     ${m.sunLive ? '' : `<div class="field"><label for="s-hour">Sun at ${esc(m.sunHour)}:00</label><input id="s-hour" type="range" min="6" max="19" step="1" value="${esc(m.sunHour)}"></div>`}</div>
