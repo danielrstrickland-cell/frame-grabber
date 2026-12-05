@@ -692,7 +692,8 @@ const codesReady = () => !!((S.field && S.field.items && S.field.items.length) |
 let prep = null, delArmed = false;
 const copyMode = () => ({ quick: '720', sharp: 's1080', full: '1080' }[S.settings.copyQuality] || 's1080');
 const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round((b || 0) / 1e6) + ' MB';
-const prepTodo = () => { const m = copyMode(); return Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && !v.noCopy && !(v.proxies || {})[m]); };
+// smallest first, so the most videos are ready soonest (the 4K ones take the longest)
+const prepTodo = () => { const m = copyMode(); return Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && !v.noCopy && !(v.proxies || {})[m]).sort((a, b) => (a.size || 0) - (b.size || 0)); };
 function prepHtml() {
   const st = prep || {}, todo = prepTodo(), m = copyMode();
   if (st.running) {
@@ -753,7 +754,7 @@ const prepPoll = () => N.prepStatus().then(applyPrep).catch(() => {});
 onNative('prep', applyPrep);
 onNative('proxy', p => { if (prep && prep.running) { prep.pct = p.pct; paintPrep(); } });
 $('top-prep').addEventListener('click', () => { openSecs.add('videos'); ui.showView('settings'); });
-setTimeout(prepPoll, 1200);
+setTimeout(() => { try { if (findDuplicates()) save(); } catch (e) {} prepPoll(); }, 1200);
 
 function sec(id, title, sub, body) {
   return `<details class="sec" data-sec="${id}"${openSecs.has(id) ? ' open' : ''}><summary>${title}${sub ? `<small>${sub}</small>` : ''}</summary><div class="sec-body">${body}</div></details>`;
@@ -930,6 +931,7 @@ $('settings').addEventListener('click', async e => {
   }
   if (b.dataset.copyq) { S.settings.copyQuality = b.dataset.copyq; save(); renderSettings(); ui.toast('Videos opened from now on get a ' + b.textContent.split(' · ')[0].toLowerCase() + ' copy'); return; }
   if (b.id === 's-prep') {
+    findDuplicates(); save();
     const m = copyMode(), jobs = prepTodo().map(v => ({ id: v.id, uri: v.uri, name: v.name, mode: m }));
     try { applyPrep(await N.prepStart(jobs)); ui.toast('Started. You can turn the screen off: it keeps going'); } catch (x) { ui.toast('Could not start: ' + x.message); }
     return;

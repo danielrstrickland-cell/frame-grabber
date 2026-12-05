@@ -5,10 +5,10 @@ import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.net.Uri;
 
-import com.antonkarpenko.ffmpegkit.FFmpegKit;
-import com.antonkarpenko.ffmpegkit.FFmpegKitConfig;
-import com.antonkarpenko.ffmpegkit.FFmpegSession;
-import com.antonkarpenko.ffmpegkit.ReturnCode;
+import com.arthenica.ffmpegkit.FFmpegKit;
+import com.arthenica.ffmpegkit.FFmpegKitConfig;
+import com.arthenica.ffmpegkit.FFmpegSession;
+import com.arthenica.ffmpegkit.ReturnCode;
 
 import java.io.File;
 import java.util.ArrayDeque;
@@ -20,7 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The built-in software decoder (FFmpeg 8.1, inside the app). This tablet has no decoder that can read
+ * The built-in software decoder (FFmpeg, inside the app). This tablet has no decoder that can read
  * iPhone HDR video (10-bit HEVC / Dolby Vision): the chip's decoder fails and Android's software one
  * is 8-bit only. FFmpeg decodes it on the processor and the tablet's H.264 encoder writes the copy.
  * Slower than hardware, but it works on any file. Blocking: call off the main thread.
@@ -95,7 +95,7 @@ final class Soft {
     }
 
     // ---------- speed: the tablet tests a few ways on a few seconds of video and keeps the fastest per kind of video ----------
-    static final String ENGINE = "ff8.1";
+    static final String ENGINE = "ff6.0";
     private static final String PREFS = "tune";
     private static volatile int lastFrames;
 

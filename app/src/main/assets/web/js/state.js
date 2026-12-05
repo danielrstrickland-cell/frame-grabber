@@ -306,6 +306,7 @@ export function findDuplicates() {
     const keys = [];
     if (v.fp) keys.push('fp:' + v.fp);
     if (v.recorded && v.duration > 1000) keys.push('rec:' + v.recorded + ':' + Math.round(v.duration / 500));
+    if (v.name && v.size > 1e6) keys.push('ns:' + v.name + ':' + v.size); // same name and exact size: the same file in two places
     let g = null;
     keys.forEach(k => { if (!g && seen.has(k)) g = seen.get(k); });
     if (!g) { g = []; groups.push(g); }
@@ -313,7 +314,9 @@ export function findDuplicates() {
   });
   let n = 0;
   groups.filter(g => g.length > 1).forEach(g => {
-    g.sort((a, b) => workOn(b) - workOn(a) || (a.modified || 0) - (b.modified || 0) || a.name.length - b.name.length);
+    // keep the one with work on it, then the one on the tablet or SD card over one that lives in Google Drive
+    const local = v => /apps\.docs/.test(v.uri || '') ? 0 : 1;
+    g.sort((a, b) => workOn(b) - workOn(a) || local(b) - local(a) || (a.modified || 0) - (b.modified || 0) || a.name.length - b.name.length);
     g.slice(1).forEach(v => { v.dupOf = g[0].id; n++; });
   });
   return n;
