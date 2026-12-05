@@ -725,6 +725,23 @@ public class Bridge {
     }
 
     /** Deletes every playback copy (the originals are never touched). Returns the bytes freed. */
+    /** Deletes the playback copies of these videos (ids as a JSON array). Returns the bytes freed. A copy being written is left alone. */
+    @JavascriptInterface public void delProxies(String cb, String idsJson) {
+        bg(io, cb, () -> {
+            long freed = 0;
+            org.json.JSONArray ids = new org.json.JSONArray(idsJson);
+            File[] fs = new File(files(), "proxy").listFiles();
+            if (fs != null) for (int i = 0; i < ids.length(); i++) {
+                String pre = safe(ids.getString(i)) + "_";
+                for (File f : fs) {
+                    if (!f.getName().startsWith(pre) || f.getName().contains(".part.")) continue;
+                    long n = f.length(); if (f.delete()) freed += n;
+                }
+            }
+            return freed;
+        });
+    }
+
     @JavascriptInterface public void clearProxies(String cb) {
         bg(io, cb, () -> {
             long freed = 0;

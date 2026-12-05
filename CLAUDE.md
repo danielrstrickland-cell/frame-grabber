@@ -111,6 +111,10 @@ Read this first and open only the files the task touches.
 - Duplicates: `Bridge.fingerprint` (size + SHA-1 of first/last MB) during rescan; `findDuplicates()` in state.js also
   matches same recording time + length. Copies get `dupOf`, are hidden and skipped by tag reading; Videos tab has
   Duplicates and Trash views (`trashed`; Delete file = `DocumentsContract.deleteDocument`).
+- Videos tab (fg-33): each row shows where the video stands for playback (`copyState`: Copy ready / Copying n% / Plays as it is / Copy failed /
+  No copy yet) and a ⋮ menu (`videoSheet`: delete its copy, make it again, move to Trash). Filter chips All / Ready / Not ready (`vidShow`).
+  `Bridge.delProxies(idsJson)` deletes copies per video; `PrepService.status().sizes` gives each copy's size. Settings: delete the copies of
+  units marked Done (`doneCopies`). Emptying Trash also removes the copies.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

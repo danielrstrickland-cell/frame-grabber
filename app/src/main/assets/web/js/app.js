@@ -596,7 +596,47 @@ async function browse(src, path) {
   } catch (e) { $('fl').textContent = 'Could not open: ' + e.message; }
 }
 
-let vidMode = 'list';
+let vidMode = 'list', vidShow = 'all', prepNow = null;
+// where a video stands for playback: copy on the tablet, plays without one, being copied, failed, or nothing yet
+function copyState(v) {
+  const st = prepNow || {};
+  if (st.running && st.name && st.name === v.name) return ['run', '◐ Copying' + (st.pct ? ' ' + st.pct + '%' : '')];
+  if (v.proxies && Object.keys(v.proxies).length) return ['ok', '● Copy ready'];
+  if (v.noCopy) return ['asis', '● Plays as it is'];
+  if (v.copyErr) return ['bad', '▲ Copy failed'];
+  return ['wait', st.running ? '○ Waiting for a copy' : '○ No copy yet'];
+}
+const copyBytes = v => Object.entries((prepNow || {}).sizes || {}).reduce((a, [n, b]) => a + (n.startsWith(v.id + '_') ? b : 0), 0);
+const isReady = v => { const k = copyState(v)[0]; return k === 'ok' || k === 'asis'; };
+async function dropCopies(vs) {
+  const n = await N.delProxies(vs.map(v => v.id));
+  vs.forEach(v => { delete v.proxies; delete v.proxy; delete v.copyErr; });
+  save(); prepPoll(); return n;
+}
+function videoSheet(v) {
+  const has = v.proxies && Object.keys(v.proxies).length, size = copyBytes(v), busy = copyState(v)[0] === 'run';
+  modal(`<h3>${esc(v.name)}</h3><p class="muted small">${v.unit ? 'Unit ' + esc(v.unit) + ' · ' : ''}${fmtClock((v.duration || 0) / 1000)}${v.size ? ' · original ' + gb(v.size) : ''}</p>
+    <div class="actions">
+      ${has ? `<button data-vs="delcopy">Delete the playback copy <span class="muted small">· ${size ? 'frees ' + gb(size) + ' · ' : ''}can be made again</span></button>` : ''}
+      ${busy ? '' : `<button data-vs="recopy">${has ? 'Make the copy again' : 'Make its copy now'}</button>`}
+      <button data-vs="trash" class="danger">Move the video to Trash <span class="muted small">· the original stays until you empty Trash</span></button>
+      <button data-vs="x">Cancel</button>
+    </div>`, async e => {
+    const b = e.target.closest('button[data-vs]'); if (!b) return;
+    const a = b.dataset.vs; closeModal();
+    try {
+      if (a === 'delcopy') { const n = await dropCopies([v]); ui.toast('Copy deleted' + (n ? ': ' + gb(n) + ' freed' : '')); }
+      if (a === 'recopy') {
+        if (has) await dropCopies([v]);
+        delete v.noCopy; save();
+        applyPrep(await N.prepStart([{ id: v.id, uri: v.uri, name: v.name, mode: copyMode(), force: true }]));
+        ui.toast('Making the copy. It keeps going with the screen off');
+      }
+      if (a === 'trash') { if (has) await dropCopies([v]); v.trashed = Date.now(); regroup(); save(); stats(); if (building) building.refresh(); ui.toast('Moved to Trash. Open Trash at the top of this list to restore it or delete the file'); }
+    } catch (x) { ui.toast('Could not do that: ' + x.message); }
+    renderVideos();
+  });
+}
 function renderVideos() {
   const chips = S.settings.sources.map((s, i) => `<button class="chip" data-rm="${i}" title="Remove">${esc(s.name)} ×</button>`).join('');
   $('src-chips').innerHTML = chips || '<span class="muted">No video folder yet. Tap Add folder and pick the camera or SD card folder.</span>';
@@ -607,7 +647,8 @@ function renderVideos() {
   const links = `${dups.length ? ` · <a href="#" data-vmode="dups">Duplicates (${dups.length})</a>` : ''}${trash.length ? ` · <a href="#" data-vmode="trash">Trash (${trash.length})</a>` : ''}`;
   $('vid-filter').innerHTML = vidMode === 'dups' ? `Duplicates: ${dups.length} · <a href="#" data-vmode="list">back to videos</a>`
     : vidMode === 'trash' ? `Trash: ${trash.length} · <a href="#" data-vmode="list">back to videos</a>`
-    : filterUnit ? `Showing Unit ${esc(filterUnit)} · <a href="#" id="clear-filter">show all</a>${links}` : `${live.length} videos${links}`;
+    : (filterUnit ? `Showing Unit ${esc(filterUnit)} · <a href="#" id="clear-filter">show all</a>${links}` : `${live.length} videos${links}`)
+      + ` <span class="vshow">${[['all', 'All ' + live.length], ['ready', 'Ready ' + live.filter(isReady).length], ['not', 'Not ready ' + live.filter(v => !isReady(v)).length]].map(([k, l]) => `<button class="chip${vidShow === k ? ' on' : ''}" data-vshow="${k}">${l}</button>`).join('')}</span>`;
   const SRC = { qr: 'QR card', ocr: 'written number', voice: 'spoken', group: 'same group', you: 'set by you', claude: 'read by Claude' };
   const meta = v => { const n = (v.anns || []).length, c = (v.clips || []).length, p = Object.values(S.shots).filter(s => s.videoId === v.id).length;
     return `${esc(fmtDate(v.start))} · ${fmtClock((v.duration || 0) / 1000)} · ${esc(v.folder || '')}${n || p || c ? ` · ${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}, ${c} clip${c === 1 ? '' : 's'}` : ''}`; };
@@ -625,7 +666,7 @@ function renderVideos() {
         <span class="m">${v.dupOf ? 'Duplicate · ' : ''}${meta(v)}</span></div>`).join('');
     return;
   }
-  const vids = live.filter(v => !filterUnit || v.unit === filterUnit).sort((a, b) => a.start - b.start);
+  const vids = live.filter(v => (!filterUnit || v.unit === filterUnit) && (vidShow === 'all' || isReady(v) === (vidShow === 'ready'))).sort((a, b) => a.start - b.start);
   const groups = {};
   vids.forEach(v => (groups[v.unit || ''] = groups[v.unit || ''] || []).push(v));
   const order = Object.keys(groups).sort((a, b) => a === '' ? -1 : b === '' ? 1 : (+a) - (+b));
@@ -635,14 +676,16 @@ function renderVideos() {
       groups[u].map(v => {
         const sep = lastG !== null && v.group !== lastG ? '<div class="gsep"></div>' : ''; lastG = v.group;
         const tag = v.unit ? `${esc(v.unit)}<small>${SRC[v.tagSrc] || 'set by you'}</small>` : 'Set unit';
-        return `${sep}<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span><button class="chip${v.unit ? '' : ' none'}" data-unit="${esc(v.id)}">${tag}</button>
-          <span class="m">${meta(v)}</span></div>`;
+        const [mk, mt] = copyState(v);
+        return `${sep}<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span><button class="chip${v.unit ? '' : ' none'}" data-unit="${esc(v.id)}">${tag}</button><button class="more" data-more="${esc(v.id)}" aria-label="More for ${esc(v.name)}">⋮</button>
+          <span class="m">${meta(v)} <span class="mk ${mk}" data-mk="${esc(v.id)}">${mt}</span></span></div>`;
       }).join('');
   }).join('') : `<p class="hint">${S.settings.sources.length ? 'No videos found yet. Tap Rescan.' : ''}</p>`;
 }
 $('vid-filter').addEventListener('click', e => {
   if (e.target.id === 'clear-filter') { e.preventDefault(); filterUnit = null; renderVideos(); }
   const m = e.target.closest('[data-vmode]'); if (m) { e.preventDefault(); vidMode = m.dataset.vmode; renderVideos(); }
+  const sh = e.target.closest('[data-vshow]'); if (sh) { vidShow = sh.dataset.vshow; renderVideos(); }
 });
 $('src-chips').addEventListener('click', e => {
   const b = e.target.closest('[data-rm]'); if (!b) return;
@@ -651,6 +694,7 @@ $('src-chips').addEventListener('click', e => {
 });
 async function deleteFiles(vs) {
   let ok = 0, bad = 0;
+  try { await N.delProxies(vs.map(v => v.id)); } catch (e) {}
   for (const v of vs) {
     try { await N.deleteDoc(v.uri); ok++; delete S.videos[v.id]; } catch (e) { bad++; v.delErr = e.message; }
   }
@@ -659,6 +703,7 @@ async function deleteFiles(vs) {
 }
 $('vid-list').addEventListener('click', e => {
   const b = e.target.closest('button');
+  if (b && b.dataset.more) { e.stopPropagation(); const v = S.videos[b.dataset.more]; if (v) videoSheet(v); return; }
   if (b && (b.dataset.totrash || b.dataset.notdup || b.dataset.restore || b.dataset.delfile || 'alldups' in b.dataset || 'empty' in b.dataset)) {
     if (b.dataset.totrash) { const v = S.videos[b.dataset.totrash]; v.trashed = Date.now(); }
     if (b.dataset.notdup) { const v = S.videos[b.dataset.notdup]; delete v.dupOf; v.notDup = true; }
@@ -697,6 +742,7 @@ let prep = null, delArmed = false, prepStopping = false;
 const copyMode = () => ({ quick: '720', sharp: 's1080', full: '1080' }[S.settings.copyQuality] || 's1080');
 const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round((b || 0) / 1e6) + ' MB';
 // smallest first, so the most videos are ready soonest (the 4K ones take the longest)
+const doneCopies = () => Object.values(S.videos).filter(v => v.unit && !v.trashed && v.proxies && Object.keys(v.proxies).length && unitStatus(v.unit) === 'done');
 const prepTodo = () => { const m = copyMode(); return Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && !v.noCopy && !(v.proxies || {})[m]).sort((a, b) => (a.size || 0) - (b.size || 0)); };
 function prepHtml() {
   const st = prep || {}, todo = prepTodo(), m = copyMode();
@@ -713,6 +759,7 @@ function prepHtml() {
     <p class="small">${todo.length ? `<b>${todo.length} video${todo.length > 1 ? 's' : ''}</b> to check${mins ? ` (${Math.round(mins)} min of video)` : ''}. Room needed: up to about ${gb(mins * mbps * 7.5e6)}` : 'Every video is ready.'}${st.free != null ? ` · ${gb(st.free)} free on the tablet` : ''}${st.used ? ` · copies use ${gb(st.used)}` : ''}</p>
     ${st.note ? `<p class="small"><b>Last run:</b> ${esc(st.note)}</p>` : ''}
     <div class="row wrap">${todo.length ? `<button class="go" id="s-prep">Prepare ${todo.length} video${todo.length > 1 ? 's' : ''}</button>` : ''}
+    ${doneCopies().length ? `<button id="s-prepdone">Delete copies of finished units (${doneCopies().length} video${doneCopies().length > 1 ? 's' : ''})</button>` : ''}
     ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
 }
 // what the tablet's own speed tests found, per kind of video
@@ -732,7 +779,8 @@ let prepWas = false;
 const seenTests = new Set(), seenHow = new Set();
 function applyPrep(st) {
   if (!st) return;
-  prep = st; let ch = false;
+  const was = prepNow && (prepNow.name + '|' + prepNow.running + '|' + (prepNow.made || 0) + (prepNow.failed || 0) + (prepNow.skipped || 0));
+  prep = prepNow = st; let ch = false;
   if (st.running && !prepWas) logEvent('prep', `run started: ${st.total} videos, ${copyMode()} copies`);
   if (!st.running && prepWas && st.note) { logEvent('prep', 'run ended: ' + st.note); save(true); }
   // the speed test results go in the log once each, so they can be read from the Drive backup
@@ -755,10 +803,17 @@ function applyPrep(st) {
   });
   if (ch) save();
   paintPrep();
+  // the markers on the Videos tab follow along: a full redraw only when a video starts or finishes
+  if (was !== st.name + '|' + st.running + '|' + (st.made || 0) + (st.failed || 0) + (st.skipped || 0) && !$('v-videos').hidden) renderVideos();
 }
 const prepPoll = () => N.prepStatus().then(applyPrep).catch(() => {});
 onNative('prep', applyPrep);
-onNative('proxy', p => { if (prep && prep.running) { prep.pct = p.pct; paintPrep(); } });
+onNative('proxy', p => {
+  if (!(prep && prep.running)) return;
+  prep.pct = p.pct; paintPrep();
+  const v = Object.values(S.videos).find(x => x.name === prep.name && !x.dupOf && !x.trashed), el = v && document.querySelector('[data-mk="' + v.id + '"]');
+  if (el) { el.className = 'mk run'; el.textContent = '◐ Copying ' + p.pct + '%'; }
+});
 $('top-prep').addEventListener('click', () => { openSecs.add('videos'); ui.showView('settings'); });
 setTimeout(() => { try { if (findDuplicates()) save(); } catch (e) {} prepPoll(); }, 1200);
 
@@ -944,6 +999,14 @@ $('settings').addEventListener('click', async e => {
   }
   if (b.id === 's-notif') { N.notifSettings(); return; }
   if (b.id === 's-tune') { try { applyPrep(await N.tuneReset()); ui.toast('The next long video of each kind gets tested again'); } catch (x) {} return; }
+  if (b.id === 's-prepdone') {
+    const vs = doneCopies();
+    confirmBox(`Delete the copies of ${vs.length} video${vs.length > 1 ? 's' : ''}?`, 'Only the playback copies of units marked Done are removed. The original videos, photos, clips and reports stay, and a copy can be made again.', 'Delete copies', async () => {
+      try { const n = await dropCopies(vs); ui.toast('Deleted: ' + gb(n) + ' freed'); } catch (x) { ui.toast('Could not delete: ' + x.message); }
+      renderSettings();
+    });
+    return;
+  }
   if (b.id === 's-prepstop') {
     prepStopping = true; paintPrep(); logEvent('prep', 'stop pressed' + (prep && prep.name ? ' during ' + prep.name + ' at ' + (prep.pct || 0) + '%' : ''));
     try { applyPrep(await N.prepStop()); } catch (x) {}

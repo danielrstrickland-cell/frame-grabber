@@ -118,13 +118,14 @@ public class PrepService extends Service {
         File dir = new File(ctx.getFilesDir(), "proxy");
         long used = 0;
         JSONArray files = new JSONArray(); // finished copies, so the page can find them again after a restart
+        JSONObject sizes = new JSONObject();
         File[] fs = dir.listFiles();
         if (fs != null) for (File f : fs) {
             used += f.length();
-            if (f.length() > 20000 && !f.getName().contains(".part.")) files.put(f.getName());
+            if (f.length() > 20000 && !f.getName().contains(".part.")) { files.put(f.getName()); try { sizes.put(f.getName(), f.length()); } catch (Exception ignored) {} }
         }
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
-        return o.put("used", used).put("free", ctx.getFilesDir().getUsableSpace()).put("files", files)
+        return o.put("used", used).put("free", ctx.getFilesDir().getUsableSpace()).put("files", files).put("sizes", sizes)
                 .put("notif", nm == null || nm.areNotificationsEnabled()).put("alive", self != null).put("learned", Soft.learned(ctx));
     }
 
