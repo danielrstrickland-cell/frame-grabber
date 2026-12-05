@@ -111,6 +111,9 @@ Read this first and open only the files the task touches.
 - Reads Drive files with `download_file_content` (byte exact). `read_file_content` lags on new files and escapes markdown
   (`\[`), so it's only the fallback (unescaped).
 - "Claude helper for the tablet" (same card): every 90 s while open with sync on, answers FG requests with `sample.json`.
+- v79: `SITE_LOOK` (what the building, shutters, spray marks, shoring and rigging look like, learned from the job photos) goes into photo
+  sorting (`aiContext`) and the helper's note/summary prompts; the tag prompt knows blue marks "D6 / 4 / A" = drop, floor, balcony letter
+  (Drop 6: A = stack 8, B = stack 9). Daniel's taught facts (`config/memory`) still win. Job photos: Drive folder "Photos and documents".
 
 ## Data
 - Unit number = floor digit + 2-digit stack (406 = floor 4, stack 6). Stacks run 1–17 with no 13.
