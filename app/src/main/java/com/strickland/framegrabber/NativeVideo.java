@@ -17,7 +17,9 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
+import androidx.media3.decoder.DecoderInputBuffer;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
+import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.Renderer;
 import androidx.media3.exoplayer.SeekParameters;
@@ -51,6 +53,15 @@ final class NativeVideo {
     static final class Renderer2 extends MediaCodecVideoRenderer {
         Renderer2(Context c, MediaCodecSelector sel, Handler eh, VideoRendererEventListener el) {
             super(c, sel, 0, true, eh, el, 50);
+        }
+        /** Drop Dolby Vision data from each HEVC sample before the decoder sees it (some decoders fail on it). */
+        @Override protected void onQueueInputBuffer(DecoderInputBuffer buffer) throws ExoPlaybackException {
+            super.onQueueInputBuffer(buffer);
+            MediaCodecInfo ci = getCodecInfo();
+            if (ci == null || buffer.data == null || buffer.isEncrypted() || !MimeTypes.VIDEO_H265.equals(ci.mimeType)) return;
+            java.nio.ByteBuffer d = buffer.data;
+            int lim = d.limit(), n = Transcode.stripDv(d, 0, lim);
+            if (n != lim) d.limit(n);
         }
         @Override protected MediaFormat getMediaFormat(Format format, String codecMimeType, CodecMaxValues max, float rate, boolean noPostProcess, int tunneling) {
             MediaFormat f = super.getMediaFormat(format, codecMimeType, max, rate, noPostProcess, tunneling);

@@ -39,7 +39,41 @@ final class Transcode {
 
     private Transcode() {}
 
+    /** Tries each decoder that will start; one that fails partway (e.g. on a 4K 60 fps HDR stream) hands over to the next. */
     static void run(Context ctx, Uri uri, File out, Progress progress, int maxShort, int fpsCap, boolean baseline) throws Exception {
+        java.util.Set<String> skip = new java.util.HashSet<>();
+        List<String> fails = new ArrayList<>();
+        for (int attempt = 0; attempt < 4; attempt++) {
+            String[] used = {null};
+            try { runOnce(ctx, uri, out, progress, maxShort, fpsCap, baseline, skip, used); return; }
+            catch (Exception e) {
+                fails.add((used[0] != null ? used[0] + ": " : "") + e.getMessage());
+                if (used[0] == null || !String.valueOf(e.getMessage()).startsWith("convert")) break;
+                skip.add(used[0]);
+                progress.pct(0);
+            }
+        }
+        throw new Exception(String.join(" · then ", fails));
+    }
+
+    /** Dolby Vision data (NAL types 62/63) inside an HEVC sample trips some decoders: drop it, keep the HDR10/HLG picture. */
+    static int stripDv(ByteBuffer b, int off, int len) {
+        int p = off, end = off + len;
+        while (p + 4 <= end) { int n = b.getInt(p); if (n <= 0 || p + 4 + n > end) return len; p += 4 + n; } // not 4-byte length framing
+        if (p != end) return len;
+        int r = off, w = off;
+        while (r < end) {
+            int n = b.getInt(r), type = (b.get(r + 4) >> 1) & 0x3F;
+            if (type != 62 && type != 63) {
+                if (w != r) for (int i = 0; i < 4 + n; i++) b.put(w + i, b.get(r + i));
+                w += 4 + n;
+            }
+            r += 4 + n;
+        }
+        return w - off;
+    }
+
+    private static void runOnce(Context ctx, Uri uri, File out, Progress progress, int maxShort, int fpsCap, boolean baseline, java.util.Set<String> skip, String[] used) throws Exception {
         MediaExtractor vx = new MediaExtractor();
         MediaExtractor ax = null;
         MediaCodec dec = null, enc = null;
@@ -117,8 +151,10 @@ final class Transcode {
 
             step = "decoder";
             List<String> errs = new ArrayList<>();
-            dec = openDecoder(vf, decSurface, errs);
+            dec = openDecoder(vf, decSurface, errs, skip, w, h, fps);
             if (dec == null) throw new Exception("no decoder would start: " + String.join(" | ", errs));
+            used[0] = dec.getName();
+            final boolean hevc = "video/dolby-vision".equals(vf.getString(MediaFormat.KEY_MIME)) || "video/hevc".equals(vf.getString(MediaFormat.KEY_MIME));
 
             out.getParentFile().mkdirs();
             mux = new MediaMuxer(out.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
@@ -139,7 +175,7 @@ final class Transcode {
                         ByteBuffer b = dec.getInputBuffer(ii);
                         int n = vx.readSampleData(b, 0);
                         if (n < 0) { dec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true; }
-                        else { dec.queueInputBuffer(ii, 0, n, vx.getSampleTime(), 0); vx.advance(); }
+                        else { if (hevc) n = stripDv(b, 0, n); dec.queueInputBuffer(ii, 0, n, vx.getSampleTime(), 0); vx.advance(); }
                     }
                 }
                 if (!decDone) {
@@ -242,31 +278,40 @@ final class Transcode {
     }
 
     /** The file's own decoder setup first (what players use), then plain HEVC for Dolby Vision, then software. */
-    private static MediaCodec openDecoder(MediaFormat vf, Surface surface, List<String> errs) {
+    private static boolean canDo(MediaCodecInfo ci, String mime, int w, int h, int fps) {
+        try {
+            MediaCodecInfo.VideoCapabilities vc = ci.getCapabilitiesForType(mime).getVideoCapabilities();
+            return vc == null || vc.areSizeAndRateSupported(w, h, fps) || vc.areSizeAndRateSupported(h, w, fps);
+        } catch (Exception e) { return true; }
+    }
+
+    private static MediaCodec openDecoder(MediaFormat vf, Surface surface, List<String> errs, java.util.Set<String> skip, int w, int h, int fps) {
         List<Object[]> tries = new ArrayList<>(); // {MediaFormat, codec name or null}
         MediaFormat base = new MediaFormat(vf);
         base.removeKey(MediaFormat.KEY_ROTATION);
         String mime = base.getString(MediaFormat.KEY_MIME);
         MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
         String name = list.findDecoderForFormat(base);
-        if (name != null) tries.add(new Object[]{base, name});
+        if (name != null && !skip.contains(name)) tries.add(new Object[]{base, name});
         MediaFormat plain = new MediaFormat(base);
         if ("video/dolby-vision".equals(mime) || "video/hevc".equals(mime)) plain.setString(MediaFormat.KEY_MIME, "video/hevc");
         plain.removeKey(MediaFormat.KEY_PROFILE);
         plain.removeKey(MediaFormat.KEY_LEVEL);
         plain.removeKey("codecs-string");
         String pm = plain.getString(MediaFormat.KEY_MIME);
-        List<Object[]> soft = new ArrayList<>();
+        List<Object[]> soft = new ArrayList<>(), weak = new ArrayList<>();
         for (MediaCodecInfo ci : list.getCodecInfos()) {
-            if (ci.isEncoder()) continue;
+            if (ci.isEncoder() || skip.contains(ci.getName())) continue;
             for (String t : ci.getSupportedTypes()) {
                 if (!t.equalsIgnoreCase(pm)) continue;
-                // hardware first, software last
-                (ci.isHardwareAccelerated() ? tries : soft).add(new Object[]{plain, ci.getName()});
+                // hardware that says it can do this size and frame rate, then software, then hardware that says it can't
+                if (ci.isHardwareAccelerated()) (canDo(ci, t, w, h, fps) ? tries : weak).add(new Object[]{plain, ci.getName()});
+                else soft.add(new Object[]{plain, ci.getName()});
                 break;
             }
         }
         tries.addAll(soft);
+        tries.addAll(weak);
         for (Object[] t : tries) {
             for (int fast = 1; fast >= 0; fast--) {
                 MediaCodec c = null;

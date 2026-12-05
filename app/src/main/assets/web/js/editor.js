@@ -232,7 +232,7 @@ export function createEditor(ui, onNote) {
     if (i > 0) showMsg(`Trying ${i + 1} of ${list.length}: ${P.label}…`);
     const arm = (ms) => { clearTimeout(attemptTimer); attemptTimer = setTimeout(() => fail('no picture after ' + Math.round(ms / 1000) + ' s'), ms); };
     E.try.arm = arm;
-    if (P.native && !P.copy) { webOff(); nvOn(v, P.native); arm(12000); return; }
+    if (P.native && !P.copy) { webOff(); nvOn(v, P.native); arm(P.native === 'sw' ? 25000 : 12000); return; }
     nvOff();
     if (!P.copy) { webPlay(mediaUrl(v.uri)); arm(9000); return; }
     const have = (v.proxies || {})[P.copy];
