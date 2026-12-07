@@ -356,8 +356,10 @@ public final class Pdfs {
         dir.mkdirs();
         File out = new File(dir, "Unit_QR_cards.pdf");
         PdfDocument doc = new PdfDocument();
-        int cols = 2, rows = 4;
-        float cw = (W - 2 * M) / (float) cols, ch = (H - 2 * M) / (float) rows;
+        // 15 cards a page (3 x 5, each about 2.4 x 2 in, code about 1.3 in): half the paper of the old 8 a page. Cut on the dashes.
+        int cols = 3, rows = 5;
+        float mx = 30, my = 30;
+        float cw = (W - 2 * mx) / (float) cols, ch = (H - 2 * my) / (float) rows;
         QRCodeWriter writer = new QRCodeWriter();
         Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
         hints.put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.H);
@@ -369,28 +371,34 @@ public final class Pdfs {
         dash.setColor(0xFFAAAAAA);
         dash.setStrokeWidth(0.5f);
         dash.setPathEffect(new android.graphics.DashPathEffect(new float[]{4, 4}, 0));
-        TextPaint big = tp(30, true, Color.BLACK);
-        TextPaint sub = tp(11, false, 0xFF333333);
+        TextPaint big = tp(28, true, Color.BLACK);
+        TextPaint sub = tp(9, false, 0xFF333333);
+        TextPaint tiny = tp(7, false, 0xFF666666);
         int per = cols * rows;
         for (int i = 0; i < units.length(); i += per) {
             PdfDocument.Page page = doc.startPage(new PdfDocument.PageInfo.Builder(W, H, i / per + 1).create());
             Canvas c = page.getCanvas();
-            for (int k = 0; k < per && i + k < units.length(); k++) {
+            int onPage = Math.min(per, units.length() - i);
+            // cut lines once per grid line (no doubled edges)
+            int usedRows = (onPage + cols - 1) / cols;
+            for (int r = 0; r <= usedRows; r++) c.drawLine(mx, my + r * ch, W - mx, my + r * ch, dash);
+            for (int k = 0; k <= cols; k++) c.drawLine(mx + k * cw, my, mx + k * cw, my + usedRows * ch, dash);
+            for (int k = 0; k < onPage; k++) {
                 JSONObject u = units.getJSONObject(i + k);
-                float x = M + (k % cols) * cw, y = M + (k / cols) * ch;
-                c.drawRect(x + 4, y + 4, x + cw - 4, y + ch - 4, dash);
-                int qs = (int) (ch - 40);
+                float x = mx + (k % cols) * cw, y = my + (k / cols) * ch;
+                int qs = (int) (ch - 30);
                 BitMatrix m = writer.encode("LAPALMA:UNIT:" + u.optString("unit"), BarcodeFormat.QR_CODE, 64, 64, hints);
                 float cell = qs / (float) m.getWidth();
-                float qx = x + 14, qy = y + 20;
+                float qx = x + 8, qy = y + 10;
                 for (int yy = 0; yy < m.getHeight(); yy++)
                     for (int xx = 0; xx < m.getWidth(); xx++)
                         if (m.get(xx, yy)) c.drawRect(qx + xx * cell, qy + yy * cell, qx + (xx + 1) * cell + 0.3f, qy + (yy + 1) * cell + 0.3f, black);
-                float tx = qx + qs + 12;
-                c.drawText("UNIT", tx, y + 50, sub);
-                c.drawText(u.optString("unit"), tx, y + 84, big);
-                c.drawText("Stack " + u.optString("stack") + " · Floor " + u.optString("floor"), tx, y + 104, sub);
-                c.drawText(title, tx, y + 120, sub);
+                float tx = qx + qs + 6;
+                c.drawText("UNIT", tx, y + 34, sub);
+                c.drawText(u.optString("unit"), tx, y + 62, big);
+                c.drawText("Stack " + u.optString("stack"), tx, y + 80, sub);
+                c.drawText("Floor " + u.optString("floor"), tx, y + 92, sub);
+                c.drawText(title + " · hold near the lens at the start", x + 8, y + ch - 8, tiny);
             }
             doc.finishPage(page);
         }

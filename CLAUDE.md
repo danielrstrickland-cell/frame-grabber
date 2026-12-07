@@ -156,7 +156,7 @@ Read this first and open only the files the task touches.
   phone player when `hwPlays === false`. (3) Folder listing has its own thread (`lister`): it waited behind tag reading (79 s in the
   test). (4) building.js `batchTiles()` merges the ~900 tile meshes into one per material + shadow setting (18 meshes); taps use
   `hitData()` (per-triangle owner -> userData). `census()` counts meshes per group for tests.
-- fg-41 pre-existing conditions markup (owner approved the mockups 12/07 and asked for scratches, debris, dust, droppings and material
+- fg-41 (released as fg-42: the fg-41 run failed to compile) pre-existing conditions markup (owner approved the mockups 12/07 and asked for scratches, debris, dust, droppings and material
   splatter, door/window types, railing/window/slider/screen/tile condition, plus a spoken script): `js/checklist.js` holds one vocabulary
   (`ELEMENTS` with spoken words, types and parts; `CONDS`; `STATUS` colours pre/dur/fix/ref; `SCRIPT` + `SCRIPT_RULES`), `momentsFrom(words)`
   (Vosk words -> {t, el, part, cond, mat, size, where, ok, na, type}), `captionOf`, `checkFor(u)` (your taps in `unitMeta(u).check` >
@@ -169,6 +169,9 @@ Read this first and open only the files the task touches.
   grab, findings, captions, saves. PDF (`Pdfs`): "What was checked" table, coloured findings + legend, findings under each photo,
   statement (`settings.statement` or default), "Original files" page with SHA-256. Clips drop audio unless `settings.clipSound`
   (Florida all-party consent; `setRemoveAudio`).
+- fg-43 QR cards save paper: `Pdfs.qrSheet` lays out 15 a page (3 x 5, code ~1.6 in, shared cut lines). Building tab QR button opens a
+  sheet (`printCards` in app.js): your drops first (today's `S.plan.drops` + drops with a stage up in `S.stageAt`, their stacks from
+  `S.stackMap`), then never printed in the whole building, then typed unit numbers or all. Printed units get `unitMeta(u).qrAt`.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

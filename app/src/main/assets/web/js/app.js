@@ -267,10 +267,46 @@ $('b-stagebtn').addEventListener('click', () => {
   if (building) { building.setup(false); building.stageMode(stageMode); }
 });
 $('b-reset').addEventListener('click', () => { if (closeup) closeCloseup(); if (building) building.resetView(); });
-$('b-qr').addEventListener('click', async () => {
+// QR cards: 15 a page, and by default only the units whose card has never been printed (unitMeta(u).qrAt)
+async function printCards(list) {
+  try {
+    await N.qrSheet(list, true);
+    const now = Date.now(); list.forEach(x => { unitMeta(x.unit).qrAt = now; }); save();
+    logEvent('qr', 'cards sent to print: ' + list.length + ' (' + Math.ceil(list.length / 15) + ' pages)');
+  } catch (e) { ui.toast('Could not make the cards: ' + e.message); }
+}
+$('b-qr').addEventListener('click', () => {
   const units = knownUnits();
   if (!units.length) { ui.toast('Set at least one stack first'); return; }
-  try { await N.qrSheet(units, true); } catch (e) { ui.toast('Could not make the cards: ' + e.message); }
+  const fresh = units.filter(x => !(S.units[x.unit] || {}).qrAt), pages = n => Math.ceil(n / 15) + (Math.ceil(n / 15) === 1 ? ' page' : ' pages');
+  // the drops you are working: today's planned drops and any drop with a stage up
+  const mine = [...new Set((S.plan && S.plan.date === today() ? S.plan.drops : []).map(String)
+    .concat(Object.entries(S.stageAt || {}).filter(([, v]) => v && v.on !== false && (v.on || v.floor)).map(([k]) => String(k))))];
+  const myStacks = new Set(mine.flatMap(d => (S.stackMap[d] || {}).stacks || []));
+  const onMine = units.filter(x => myStacks.has(x.stack)), onMineNew = onMine.filter(x => !(S.units[x.unit] || {}).qrAt);
+  ui.modal(`<h3>Unit QR cards</h3><p class="muted small">15 cards a page. Cut on the dashes and keep one card per unit; it can be used again.</p>
+    ${mine.length ? `<p class="small"><b>Your drops:</b> ${mine.map(d => 'Drop ' + esc(d)).join(', ')} (stacks ${[...myStacks].sort((a, b) => a - b).map(esc).join(', ') || 'not set'})</p>
+      <div class="row wrap">${onMineNew.length ? `<button data-q="mine" class="go">Print ${onMineNew.length} not printed yet · ${pages(onMineNew.length)}</button>` : '<span class="small">All cards for your drops have been printed.</span>'}${onMine.length && onMine.length !== onMineNew.length ? `<button data-q="mineall">All ${onMine.length} on these drops</button>` : ''}</div>`
+      : '<p class="muted small">No drops marked for today and no stage up. Mark your drops on the Building tab to print just theirs.</p>'}
+    <p class="muted small" style="margin-top:12px">Whole building:</p>
+    <div class="row wrap">${fresh.length ? `<button data-q="new"${mine.length ? '' : ' class="go"'}>Print the ${fresh.length} never printed · ${pages(fresh.length)}</button>` : '<span class="small">Every unit\'s card has been printed.</span>'}</div>
+    <p class="muted small" style="margin-top:12px">Lost or damaged cards:</p>
+    <div class="row wrap"><input id="q-one" inputmode="numeric" placeholder="Unit numbers, e.g. 408 512" style="flex:1;min-width:180px"><button data-q="some">Print these</button></div>
+    <div class="row wrap" style="margin-top:8px"><button data-q="all">Print all ${units.length} · ${pages(units.length)}</button><button data-close>Cancel</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.close != null) { ui.closeModal(); return; }
+    let list = null;
+    if (b.dataset.q === 'new') list = fresh;
+    if (b.dataset.q === 'mine') list = onMineNew;
+    if (b.dataset.q === 'mineall') list = onMine;
+    if (b.dataset.q === 'all') list = units;
+    if (b.dataset.q === 'some') {
+      const want = new Set(($('q-one').value.match(/\d{3,4}/g) || []));
+      list = units.filter(x => want.has(String(x.unit)));
+      if (!list.length) { ui.toast('None of those are known units'); return; }
+    }
+    if (list && list.length) { ui.closeModal(); printCards(list); }
+  });
 });
 const findUnit = () => {
   const u = $('b-find').value.replace(/\D/g, ''); if (!u) return;
