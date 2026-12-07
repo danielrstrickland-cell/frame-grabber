@@ -289,7 +289,9 @@ export function createEditor(ui, onNote) {
     if ((v.proxies || {})[PLAYERS[want].copy]) return [want].concat(base.filter(k => k !== want));
     let won = (S.settings.playback || {})[kindOf(v)];
     if (won === 'copy720' || won === 'copySharp' || won === 'copy') won = want; // a copy is what works: make it at the quality asked for
-    return won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
+    const order = won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
+    // the tablet said none of its decoders can show this one (HDR, or bigger than 2560 like 4K): skip the phone's own player
+    return v.hwPlays === false ? order.filter(k => k !== 'phone' && k !== 'phoneSw') : order;
   }
   const showMsg = t => { $('ed-msg').textContent = t; $('ed-msg').hidden = false; };
   let attemptTimer = 0;
@@ -667,7 +669,7 @@ export function createEditor(ui, onNote) {
     nvOff(); webOff();
     if (v.vcodec === undefined || v.hdr === undefined) {
       showMsg('Opening…');
-      try { const p = await N.probe(v.uri); v.vcodec = p.vcodec || 'unknown'; v.hdr = !!p.hdr; v.needsCopy = !!p.needsCopy; if (p.fps && !v.fps) v.fps = p.fps; save(); }
+      try { const p = await N.probe(v.uri); v.vcodec = p.vcodec || 'unknown'; v.hdr = !!p.hdr; v.needsCopy = !!p.needsCopy; if (p.hwPlays != null) v.hwPlays = !!p.hwPlays; if (p.fps && !v.fps) v.fps = p.fps; save(); }
       catch (e) { v.vcodec = 'unknown'; v.hdr = false; v.needsCopy = false; }
     }
     if (E.video !== v) return;

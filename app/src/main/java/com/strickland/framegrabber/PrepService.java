@@ -223,7 +223,8 @@ public class PrepService extends Service {
                 } else {
                     JSONObject p = Media.probe(this, uri);
                     res.put("probe", p);
-                    boolean need = j.optBoolean("force") || p.optBoolean("hdr") || "video/dolby-vision".equals(p.optString("vcodec"));
+                    boolean need = j.optBoolean("force") || p.optBoolean("hdr") || "video/dolby-vision".equals(p.optString("vcodec"))
+                            || (p.has("hwPlays") && !p.optBoolean("hwPlays")); // e.g. 4K, which nothing on this tablet decodes
                     if (!need) {
                         res.put("skip", "plays as it is");
                     } else if (getFilesDir().getUsableSpace() < MIN_FREE) {

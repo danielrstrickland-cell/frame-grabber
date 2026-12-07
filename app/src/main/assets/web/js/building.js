@@ -162,7 +162,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const winTop = (() => { const m = new THREE.MeshStandardMaterial({ map: paneTex(3, false, 2), roughnessMap: paneTex(3, true, 2), roughness: 1, metalness: .9, envMapIntensity: 2.4 }); m.userData.keepEnv = true; return m; })();
   // instanced detail for showcase: white window surrounds and top-floor bays; accordion storm shutter blades
   const unitBox = new THREE.BoxGeometry(1, 1, 1), dummy = new THREE.Object3D();
-  const detail = new THREE.Group(); scene.add(detail);
+  const detail = new THREE.Group(); detail.name = 'detail'; scene.add(detail);
   const trimMat = new THREE.MeshStandardMaterial({ color: 0xf6f3ec, roughness: .9 }), bladeMat = new THREE.MeshStandardMaterial({ color: 0xeeeae2, roughness: .55, metalness: .25 });
   function setDetail(trims, blades) {
     detail.children.slice().forEach(m => { detail.remove(m); m.dispose && m.dispose(); });
@@ -184,7 +184,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const sideShade = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: .16, depthWrite: false });
 
   // ---------- site ----------
-  const site = new THREE.Group(); scene.add(site);
+  const site = new THREE.Group(); site.name = 'site'; scene.add(site);
   const mats = {};
   const M = (k, opts) => (mats[k] = mats[k] || new THREE.MeshStandardMaterial(opts));
   const grassTex = canvasTex(256, 256, (g, w, h) => { g.fillStyle = '#86a874'; g.fillRect(0, 0, w, h); for (let i = 0; i < 2600; i++) { g.fillStyle = `hsl(${95 + Math.random() * 25},${30 + Math.random() * 20}%,${35 + Math.random() * 18}%)`; g.fillRect(Math.random() * w, Math.random() * h, 2, 2); } });
@@ -453,7 +453,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     scene.add(m);
   });
   const roofY = bodyH + .05;
-  const roofStuff = new THREE.Group(); scene.add(roofStuff);
+  const roofStuff = new THREE.Group(); roofStuff.name = 'roofStuff'; scene.add(roofStuff);
   const boxMat = new THREE.MeshStandardMaterial({ color: 0xe3e0d8, roughness: .9 });
   [[470, 300, 40, 26], [480, 960, 46, 30], [300, 1000, 24, 18]].forEach(([x, y, w, d]) => {
     const [a, b] = P(x, y);
@@ -468,10 +468,10 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   });
 
   // ---------- units, stages, labels ----------
-  const tiles = new THREE.Group(); scene.add(tiles);
-  const labels = new THREE.Group(); scene.add(labels);
-  const rigs = new THREE.Group(); scene.add(rigs);
-  const pins = new THREE.Group(); scene.add(pins);
+  const tiles = new THREE.Group(); tiles.name = 'tiles'; scene.add(tiles);
+  const labels = new THREE.Group(); labels.name = 'labels'; scene.add(labels);
+  const rigs = new THREE.Group(); rigs.name = 'rigs'; scene.add(rigs);
+  const pins = new THREE.Group(); pins.name = 'pins'; scene.add(pins);
   // a weather wall: sheathing that fills an opening while its door or window is out
   const plyMat = new THREE.MeshStandardMaterial({ roughness: .85, map: canvasTex(128, 128, (g, w, h) => {
     g.fillStyle = '#c9a36a'; g.fillRect(0, 0, w, h);
@@ -480,7 +480,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   }) });
   plyMat.userData.keepEnv = true;
   // ---------- repairs on the facade: each one where it is, at its size, in its stage colour ----------
-  const repMarks = new THREE.Group(); scene.add(repMarks);
+  const repMarks = new THREE.Group(); repMarks.name = 'repMarks'; scene.add(repMarks);
   const repMats = {}, repTex = {}, repSp = {}, edgeGeo = {};
   let repBadges = [];
   // the numbers stay readable from across the site: they grow with distance, up to a point
@@ -544,7 +544,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     const sp = place(new THREE.Sprite(bm), along + bx, out + bo, y + by);
     sp.scale.set(1.7, 1.7, 1); sp.userData = ud; sp.renderOrder = 5; repMarks.add(sp); repBadges.push(sp);
   }
-  const windGroup = new THREE.Group(); scene.add(windGroup);
+  const windGroup = new THREE.Group(); windGroup.name = 'windGroup'; scene.add(windGroup);
   const tileMats = {};
   let style = 'realistic', viewMode = 'status', selected = null, setupMode = false, stageMode = false, cutFloor = FLOORS, replayAt = null, repStage = null;
   // the stage a repair had reached on the replay date (today when not replaying); -2 = it didn't exist yet
@@ -599,7 +599,60 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const pinGeo = new THREE.SphereGeometry(.9, 10, 8);
   const plane = (w, h) => { const k = 'p' + w.toFixed(2) + 'x' + h.toFixed(2); return geoCache[k] = geoCache[k] || new THREE.PlaneGeometry(w, h); };
   const unitSpots = {};
+  /**
+   * fg-40: the tablet test counted ~900 separate tile meshes (about 1,100 draw calls a frame; the chip's maker advises under 500), so the
+   * tiles are merged into one mesh per material and shadow setting once rebuild() has placed them. Each merged mesh keeps, per triangle,
+   * which unit it came from, so a tap still finds the unit.
+   */
+  const _v = new THREE.Vector3(), _nm = new THREE.Matrix3();
+  function batchTiles() {
+    const groups = new Map();
+    tiles.children.slice().forEach(m => {
+      if (!m.isMesh || !m.geometry || !m.geometry.index || !m.geometry.attributes.uv) return;
+      const k = m.material.uuid + (m.castShadow ? '|s' : '|n');
+      let g = groups.get(k);
+      if (!g) groups.set(k, g = { mat: m.material, shadow: m.castShadow, list: [] });
+      g.list.push(m);
+    });
+    groups.forEach(g => {
+      if (g.list.length < 2) return;
+      let nv = 0, ni = 0;
+      g.list.forEach(m => { nv += m.geometry.attributes.position.count; ni += m.geometry.index.count; });
+      const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+      const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni), owners = new Uint16Array(ni / 3), uds = [];
+      let vo = 0, io = 0;
+      g.list.forEach((m, mi) => {
+        m.updateMatrix();
+        _nm.getNormalMatrix(m.matrix);
+        const G = m.geometry, P = G.attributes.position, N = G.attributes.normal, U = G.attributes.uv, I = G.index;
+        for (let i = 0; i < P.count; i++) {
+          _v.fromBufferAttribute(P, i).applyMatrix4(m.matrix); pos.set([_v.x, _v.y, _v.z], (vo + i) * 3);
+          _v.fromBufferAttribute(N, i).applyMatrix3(_nm).normalize(); nor.set([_v.x, _v.y, _v.z], (vo + i) * 3);
+          uv[(vo + i) * 2] = U.getX(i); uv[(vo + i) * 2 + 1] = U.getY(i);
+        }
+        for (let i = 0; i < I.count; i++) idx[io + i] = I.getX(i) + vo;
+        owners.fill(mi, io / 3, (io + I.count) / 3);
+        uds.push(m.userData);
+        vo += P.count; io += I.count;
+        tiles.remove(m);
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeBoundingSphere(); geo.computeBoundingBox();
+      const mm = new THREE.Mesh(geo, g.mat);
+      mm.castShadow = g.shadow; mm.matrixAutoUpdate = false;
+      mm.userData = { merged: true, owners, uds };
+      tiles.add(mm);
+    });
+  }
+  /** What a tap hit: for a merged tile mesh, the unit the touched triangle came from. */
+  const hitData = h => { const u = h.object.userData; return u && u.merged ? (u.uds[u.owners[h.faceIndex]] || {}) : u; };
+
   function rebuild() {
+    tiles.children.forEach(m => { if (m.userData && m.userData.merged) m.geometry.dispose(); });
     tiles.clear(); labels.clear(); pins.clear(); repMarks.clear(); repBadges = [];
     const drawnRep = new Set(), showRep = on('repairs') && (viewMode === 'status' || viewMode === 'repairs') && !setupMode && !stageMode;
     const trims = [], blades = [];
@@ -720,6 +773,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     });
     roofStuff.visible = cutFloor >= FLOORS;
     clip.constant = cutFloor >= FLOORS ? 1000 : cutFloor * FLOOR_H - .05;
+    batchTiles();
     buildRigs();
     setDetail(style === 'showcase' ? trims : [], style === 'showcase' ? blades : []);
   }
@@ -893,7 +947,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     ray.setFromCamera(ptr, camera);
     const hit = ray.intersectObjects([...repMarks.children, ...pins.children, ...tiles.children, ...labels.children, ...rigs.children], true)[0];
     if (!hit) return;
-    const d = hit.object.userData;
+    const d = hitData(hit);
     if (stageMode && d.drop) { onStage && onStage(d.drop); return; }
     if (d.repair) { onRepair && onRepair(d.repair, d); return; }
     if (d.shot) { onPick && onPick(d.unit, d); return; }
@@ -1040,6 +1094,17 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
         style = keep.style; level = keep.level; autoQ = keep.autoQ; applyStyle();
         camera.position.copy(keep.p); controls.target.copy(keep.t); controls.autoRotate = keep.rot; poke();
       }
+      return out;
+    },
+    /** For tests: how many visible meshes each top-level group holds (draw-call budget). */
+    census() {
+      const out = {};
+      scene.children.forEach((g, i) => {
+        let n = 0, inst = 0;
+        g.traverse(o => { if ((o.isMesh || o.isLine || o.isPoints) && o.visible) { n++; if (o.isInstancedMesh) inst++; } });
+        const nm = g.name || (g.isGroup ? 'group' + i : g.type + i);
+        out[nm] = { meshes: n, instanced: inst, kids: g.children.length };
+      });
       return out;
     },
     /** Put the camera somewhere (for stills and tests). */

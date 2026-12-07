@@ -30,6 +30,7 @@ public class Bridge {
     private final MainActivity act;
     private final ExecutorService io = Executors.newFixedThreadPool(3);
     private final ExecutorService scan = Executors.newSingleThreadExecutor();
+    private final ExecutorService lister = Executors.newSingleThreadExecutor(); // folder listing never waits behind tag reading
 
     Bridge(MainActivity act) { this.act = act; }
 
@@ -227,7 +228,7 @@ public class Bridge {
     }
 
     @JavascriptInterface public void listVideos(String cb, String tree) {
-        bg(scan, cb, () -> Saf.videos(cr(), Uri.parse(tree), 6));
+        bg(lister, cb, () -> Saf.videos(cr(), Uri.parse(tree), 6));
     }
 
     @JavascriptInterface public void listDir(String cb, String tree, String docId) {
@@ -941,6 +942,7 @@ public class Bridge {
         saver.shutdown(); // lets a queued save finish
         io.shutdownNow();
         scan.shutdownNow();
+        lister.shutdownNow();
     }
 
     static void copy(java.io.InputStream in, OutputStream out) throws java.io.IOException {

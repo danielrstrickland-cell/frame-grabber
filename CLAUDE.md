@@ -11,9 +11,12 @@ Read this first and open only the files the task touches.
   `python3 -c "import javalang; javalang.parse.parse(open(F).read())"` and JS with `node --check`.
 - Browser test: copy `app/src/main/assets/web` to a folder, serve it, drive it with Playwright. The
   mock bridge in `js/native.js` stands in for the tablet.
-- Owner works from a tablet in desktop mode; Android 15 (edge to edge), MediaTek chip. It has NO decoder for iPhone HDR
-  video (10-bit HEVC / Dolby Vision): `c2.mtk.hevc.decoder` errors (0x80000000) and Android's software HEVC decoder is
-  8-bit only (takes every frame in, gives none back). Only `Soft` (FFmpeg) can read those files. Videos are iPhone 15, 1080p/4K 60 fps.
+- Owner's tablet (measured by the fg-38 tablet test, Dec 2026): Lenovo TB361FU, MediaTek MT8755 (6x2.0 + 2x2.5 GHz), Mali-G57 MC2
+  (WebGL2, max texture 8192, 4x MSAA; WebGPU adapter present), 8 GB, Android 16 (desktop mode, edge to edge), WebView 158, screen
+  2560x1600 at dpr 2, 90 Hz. Decoders: HEVC Main (8-bit) and H.264 only, nothing over 2560 on a side (so NO 4K at all, even SDR), no
+  Main10, no Dolby Vision: iPhone HDR files fail on every decoder; Android's software HEVC decoder is 8-bit only (takes frames, gives
+  none). Only `Soft` (FFmpeg) reads them. Videos are iPhone 15: library is mostly Dolby Vision 4K60 (60 of 90) and 1080p60. The tablet's
+  own HEVC and H.264 decoders play 8-bit 1080p copies. Storage: internal ~225 MB/s write, SD card ~44 MB/s.
 - The troubleshooting log is also inside `Frame Grabber backup/frame-grabber-state.json` on Drive (`log` array): read it there.
 
 ## How it fits together
@@ -145,6 +148,14 @@ Read this first and open only the files the task touches.
   `webglcontextlost`. Drive sign-in lapse: the top pill reads "Sign in to Drive again" (uploads, sync or Claude requests) and signs in on tap.
   Updates: `Bridge.checkUpdate` (GitHub Releases API, at start every 6 h + Settings > About) and `getUpdate(url)` (download to
   files/update, open Android's installer via FileShare; needs "install unknown apps" for Frame Grabber; REQUEST_INSTALL_PACKAGES).
+- fg-40 from the tablet test: (1) copies of BT.2020 sources use tuning word `cs` (8-bit, resize, then `colorspace=all=bt709:iall=bt2020:fast=1`
+  on the small picture): matches the old colours within 42 dB, and the test showed the full-size colour change cost ~1/3 of a 4K copy;
+  falls back to the old chain once per encoder if it fails. Decoding itself is now the floor (4K60 every other frame ~4.3x the length,
+  1080p60 ~2.8x); more threads did not help. (2) `Media.probe` adds `hwPlays` (`canDecode`: a non-secure decoder takes that size) and
+  `bt2020`; `needsCopy` = !hwPlays or not H.264; PrepService also copies what the tablet can't decode (4K SDR); the editor skips the
+  phone player when `hwPlays === false`. (3) Folder listing has its own thread (`lister`): it waited behind tag reading (79 s in the
+  test). (4) building.js `batchTiles()` merges the ~900 tile meshes into one per material + shadow setting (18 meshes); taps use
+  `hitData()` (per-triangle owner -> userData). `census()` counts meshes per group for tests.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

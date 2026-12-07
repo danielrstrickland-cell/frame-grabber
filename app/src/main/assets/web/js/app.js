@@ -853,7 +853,7 @@ function applyPrep(st) {
   }));
   Object.entries(st.results || {}).forEach(([id, r]) => {
     const v = S.videos[id]; if (!v) return;
-    if (r.probe) ['vcodec', 'hdr', 'needsCopy', 'fps'].forEach(k => { if (r.probe[k] != null && v[k] == null) { v[k] = r.probe[k]; ch = true; } });
+    if (r.probe) ['vcodec', 'hdr', 'needsCopy', 'fps', 'hwPlays'].forEach(k => { if (r.probe[k] != null && v[k] == null) { v[k] = r.probe[k]; ch = true; } });
     if (r.rel && r.how && !seenHow.has(id + r.how)) { seenHow.add(id + r.how); logEvent('prep', v.name + ': ' + r.how); if (v.copyErr) { delete v.copyErr; ch = true; } }
     if (r.rel && (v.proxies || {})[r.mode] !== r.rel) { v.proxies = v.proxies || {}; v.proxies[r.mode] = r.rel; v.proxy = r.rel; delete v.copyErr; ch = true; }
     if (r.skip === 'plays as it is' && !v.noCopy) { v.noCopy = true; ch = true; }

@@ -128,13 +128,35 @@ final class Soft {
 
     private static String scale(int maxShort) { return scale(maxShort, ""); }
     private static String scale(int maxShort, String tune) {
-        return "scale=w='if(gt(iw,ih),-2,min(iw," + maxShort + "))':h='if(gt(iw,ih),min(ih," + maxShort + "),-2)':out_color_matrix=bt709:flags=" + (tune.contains("cb") ? "bilinear" : "fast_bilinear");
+        return "scale=w='if(gt(iw,ih),-2,min(iw," + maxShort + "))':h='if(gt(iw,ih),min(ih," + maxShort + "),-2)'"
+                + (tune.contains("cs") ? "" : ":out_color_matrix=bt709") + ":flags=" + (tune.contains("cb") ? "bilinear" : "fast_bilinear");
+    }
+
+    /** Wide-colour (BT.2020: every iPhone HDR video) source: true when the file says so. */
+    static boolean wide(Context ctx, Uri uri) {
+        MediaExtractor x = new MediaExtractor();
+        try {
+            x.setDataSource(ctx, uri, null);
+            for (int i = 0; i < x.getTrackCount(); i++) {
+                MediaFormat f = x.getTrackFormat(i);
+                String m = f.getString(MediaFormat.KEY_MIME);
+                if (m == null || !m.startsWith("video/")) continue;
+                return f.containsKey(MediaFormat.KEY_COLOR_STANDARD) && f.getInteger(MediaFormat.KEY_COLOR_STANDARD) == MediaFormat.COLOR_STANDARD_BT2020;
+            }
+        } catch (Exception ignored) {
+        } finally { x.release(); }
+        return false;
     }
 
     /** The picture chain: frame rate, then the 10-bit HDR picture to an 8-bit bt709 one at the wanted size.
      *  Tuning words: "c8" = drop to 8-bit before the resize (same picture, checked: 56 dB apart), "cb" = the plain bilinear scaler.
      *  Which is fastest differs by chip, so the speed test times them (on this tablet the first way ran at 3.5 frames a second). */
     private static String chain(String tune, int maxShort, int fpsCap, String fmt) {
+        // "cs" (fg-40): 8-bit, resize, and only then turn the BT.2020 colours into BT.709 on the small picture. The tablet test showed
+        // the colour change on full-size 4K frames costs about a third of a copy; done after the resize it is nearly free, and the
+        // picture matches the old way within 42 dB (checked on a job clip).
+        if (tune.contains("cs")) return (fpsCap > 0 && fpsCap < 60 ? "fps=" + fpsCap + "," : "") + "format=yuv420p," + scale(maxShort, tune)
+                + ",colorspace=all=bt709:iall=bt2020:fast=1:format=yuv420p,format=" + fmt;
         return (fpsCap > 0 && fpsCap < 60 ? "fps=" + fpsCap + "," : "") + (tune.contains("c8") ? "format=yuv420p," : "") + scale(maxShort, tune) + ",format=" + fmt;
     }
 
@@ -175,6 +197,7 @@ final class Soft {
     }
 
     private static String convWords(String tune) {
+        if (tune.contains("cs")) return ", colours converted after the resize" + (tune.contains("cb") ? " + plain scaler" : "");
         boolean c8 = tune.contains("c8"), cb = tune.contains("cb");
         return c8 && cb ? ", 8-bit first + plain scaler" : c8 ? ", 8-bit first" : cb ? ", plain scaler" : "";
     }
@@ -331,9 +354,29 @@ final class Soft {
         }
         List<String> fails = new ArrayList<>();
         out.getParentFile().mkdirs();
+        boolean cs = wide(ctx, uri);
         for (String[] e : encs) {
             if (cancelled) break;
             if (hwStalls >= 2 && "h264_mediacodec".equals(e[0])) { fails.add(e[0] + ": left out, it stopped responding twice"); continue; }
+            if (cs) {
+                // the quicker colour order first; if this FFmpeg won't take it, the old way on the same encoder
+                try {
+                    String t2 = (tune.replace("c8", "") + " cs").trim();
+                    encode(ctx, uri, out, p, maxShort, fpsCap, lenMs > 0 ? lenMs : durMs, ssMs, lenMs, e, t2);
+                    tune = t2;
+                    if (p != null) p.pct(100);
+                    long took = (System.currentTimeMillis() - began) / 1000;
+                    last = "built-in decoder " + ENGINE + " (" + words(tune) + "), " + e[0] + ", " + maxShort + "p, " + took + " s"
+                            + (durMs > 0 && lenMs <= 0 ? String.format(Locale.US, " = %.1fx the video's length", took * 1000.0 / durMs) : "");
+                    if (key != null && durMs > 20_000) sp.edit().putString(key + "|speed", String.format(Locale.US, "%.1f", took * 1000.0 / durMs)).apply();
+                    return;
+                } catch (Exception x) {
+                    if (STOPPED.equals(x.getMessage())) { out.delete(); throw x; }
+                    fails.add(e[0] + " (colours after resize): " + x.getMessage());
+                    if (stalled && "h264_mediacodec".equals(e[0])) { hwStalls++; continue; }
+                    if (p != null) p.pct(0);
+                }
+            }
             try {
                 encode(ctx, uri, out, p, maxShort, fpsCap, lenMs > 0 ? lenMs : durMs, ssMs, lenMs, e, tune);
                 if (p != null) p.pct(100);

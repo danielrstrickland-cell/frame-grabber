@@ -74,7 +74,14 @@ public final class Media {
                 boolean hdr = transfer == android.media.MediaFormat.COLOR_TRANSFER_ST2084 || transfer == android.media.MediaFormat.COLOR_TRANSFER_HLG;
                 o.put("vcodec", mime);
                 o.put("hdr", hdr);
-                o.put("needsCopy", hdr || !"video/avc".equals(mime));
+                int w = f.containsKey(android.media.MediaFormat.KEY_WIDTH) ? f.getInteger(android.media.MediaFormat.KEY_WIDTH) : o.optInt("width");
+                int h = f.containsKey(android.media.MediaFormat.KEY_HEIGHT) ? f.getInteger(android.media.MediaFormat.KEY_HEIGHT) : o.optInt("height");
+                boolean wide = f.containsKey(android.media.MediaFormat.KEY_COLOR_STANDARD) && f.getInteger(android.media.MediaFormat.KEY_COLOR_STANDARD) == android.media.MediaFormat.COLOR_STANDARD_BT2020;
+                // the tablet test (fg-38) showed its decoders: HEVC Main (8-bit) and H.264 only, nothing over 2560 on a side, so no 4K at all
+                boolean plays = !hdr && !"video/dolby-vision".equals(mime) && canDecode(mime, w, h);
+                o.put("bt2020", wide);
+                o.put("hwPlays", plays);
+                o.put("needsCopy", !plays || !"video/avc".equals(mime));
                 if (o.optDouble("fps", 0) <= 0 && f.containsKey(android.media.MediaFormat.KEY_FRAME_RATE)) {
                     try { o.put("fps", f.getInteger(android.media.MediaFormat.KEY_FRAME_RATE)); }
                     catch (Exception e) { try { o.put("fps", f.getFloat(android.media.MediaFormat.KEY_FRAME_RATE)); } catch (Exception ignored) {} }
@@ -87,6 +94,22 @@ public final class Media {
             x.release();
         }
         return o;
+    }
+
+    /** True when a decoder on this tablet says it can play this kind of picture at this size (8-bit; HDR is handled by the caller). */
+    static boolean canDecode(String mime, int w, int h) {
+        if (mime == null || w <= 0 || h <= 0) return false;
+        try {
+            for (android.media.MediaCodecInfo ci : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (ci.isEncoder() || ci.getName().endsWith(".secure")) continue;
+                for (String t : ci.getSupportedTypes()) {
+                    if (!t.equalsIgnoreCase(mime)) continue;
+                    android.media.MediaCodecInfo.VideoCapabilities vc = ci.getCapabilitiesForType(t).getVideoCapabilities();
+                    if (vc != null && (vc.isSizeSupported(w, h) || vc.isSizeSupported(h, w))) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     static long parseLong(String s) {
