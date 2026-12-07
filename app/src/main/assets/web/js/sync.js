@@ -16,7 +16,17 @@ export function normalize(raw) {
   const rst = j.rstages || (config.rstages && config.rstages.list) || null;
   const drops = {};
   Object.entries(c.drops || {}).forEach(([id, d]) => { drops[id] = { name: d.name || id, num: dropNum(d.name || id), stacks: d.stacks || '' }; });
-  return { items: allow.map(i => ({ id: i.id, name: i.name, unit: i.unit || '' })), rstages: rst, drops, repairs: c.repairs || {}, exported: j.exported || '' };
+  // shutters, screens and door/window replacement: the sync file lists them; a backup file has them on its unit records
+  let openings = Array.isArray(j.openings) ? j.openings : undefined;
+  if (!openings && c.units) {
+    const st = (p, k) => (p[k] && p[k].st) || 'none';
+    openings = Object.values(c.units).filter(p => st(p, 'shut') !== 'none' || st(p, 'rep') !== 'none' || st(p, 'scr') !== 'none').map(p => ({
+      unit: String(p.unit || ''), area: String(p.area || ''), drop: p.drop || '', door: /balcon|slider|door|terrace|patio|lanai/i.test(p.area || ''),
+      shut: st(p, 'shut') === 'none' ? null : { st: p.shut.st, date: p.shut.date || '', removed: p.shut.removed || '', notified: p.shut.notified || '', notes: p.shut.notes || '' },
+      scr: st(p, 'scr') === 'none' ? null : { st: p.scr.st, date: p.scr.date || '', back: p.scr.back || '' },
+      rep: st(p, 'rep') === 'none' ? null : { st: p.rep.st, up: p.rep.up || '', in: p.rep.in || '', down: p.rep.down || '', notes: p.rep.notes || '' } }));
+  }
+  return { items: allow.map(i => ({ id: i.id, name: i.name, unit: i.unit || '' })), rstages: rst, drops, repairs: c.repairs || {}, exported: j.exported || '', openings };
 }
 
 const STAGE_KEYS = { marked: 'mark', prepped: 'prep', 'eng. ok': 'insp', repaired: 'rep', 'final ok': 'fin' };

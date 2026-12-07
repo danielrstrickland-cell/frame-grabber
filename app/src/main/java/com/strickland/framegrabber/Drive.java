@@ -56,7 +56,25 @@ public final class Drive {
     // ---------- REST ----------
     static final class HttpError extends IOException {
         final int code;
-        HttpError(int code, String body) { super("Drive error " + code + ": " + body); this.code = code; }
+        HttpError(int code, String body) { super(plain(code, body)); this.code = code; }
+        /** Google answers with a page of JSON; say what it means in a line. */
+        static String plain(int code, String body) {
+            String msg = "", reason = "";
+            try {
+                org.json.JSONObject e = new org.json.JSONObject(body).getJSONObject("error");
+                msg = e.optString("message");
+                org.json.JSONArray errs = e.optJSONArray("errors");
+                if (errs != null && errs.length() > 0) reason = errs.getJSONObject(0).optString("reason");
+            } catch (Exception ignored) { msg = body == null ? "" : body.length() > 200 ? body.substring(0, 200) : body; }
+            if ("accessNotConfigured".equals(reason) || msg.contains("has not been used in project"))
+                return "Google Drive isn't switched on for this app's Google Cloud project yet. Open the Drive API page for the project, tap Enable, wait a few minutes and try again.";
+            if (code == 401) return "Google sign-in ran out. Sign in to Google again in Settings.";
+            if ("storageQuotaExceeded".equals(reason)) return "This Google Drive is full.";
+            if (code == 404) return "Drive could not find that file or folder (it may have been moved or deleted).";
+            if (code == 403 && ("userRateLimitExceeded".equals(reason) || "rateLimitExceeded".equals(reason))) return "Drive is asking the app to slow down. It will try again shortly.";
+            if (msg.length() > 220) msg = msg.substring(0, 220) + "…";
+            return "Drive error " + code + (msg.isEmpty() ? "" : ": " + msg);
+        }
     }
 
     private static HttpURLConnection open(String method, String url, String token) throws IOException {

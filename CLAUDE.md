@@ -107,6 +107,8 @@ Read this first and open only the files the task touches.
 - `js/outputs.js` — as-built PDF, quantities CSV, elevation data (mirrored to read as seen from outside).
 - `js/sync.js` — field app sync: reads newest "La Palma sync*.json" from Drive `App sync` (or its backup file in a
   tablet folder); writes "Frame Grabber repairs.json" back (text/plain) when switched on.
+  `normalize()` must pass `openings` through (fg-34: it was dropped, so shutters and weather walls never reached the model); for a backup
+  file it builds them from `collections.units`.
 - `js/native.js` — bridge wrapper and the browser mock.
 - Duplicates: `Bridge.fingerprint` (size + SHA-1 of first/last MB) during rescan; `findDuplicates()` in state.js also
   matches same recording time + length. Copies get `dupOf`, are hidden and skipped by tag reading; Videos tab has
