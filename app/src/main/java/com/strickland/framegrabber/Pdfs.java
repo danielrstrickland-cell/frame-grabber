@@ -53,6 +53,40 @@ public final class Pdfs {
         return l.getHeight();
     }
 
+    static StaticLayout lay(String s, TextPaint p, int width) {
+        return StaticLayout.Builder.obtain(s == null ? "" : s, 0, s == null ? 0 : s.length(), p, Math.max(10, width))
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL).setLineSpacing(0, 1.1f).build();
+    }
+    static void draw(Canvas c, StaticLayout l, float x, float y) { c.save(); c.translate(x, y); l.draw(c); c.restore(); }
+    static int color(String hex, int fallback) { try { return hex == null || hex.isEmpty() ? fallback : Color.parseColor(hex); } catch (Exception e) { return fallback; } }
+
+    /** A numbered finding badge in its status colour (orange pre-existing, red during work, green repaired, blue reference). */
+    static void badge(Canvas c, float cx, float cy, int n, String hex) {
+        Paint f = new Paint(Paint.ANTI_ALIAS_FLAG);
+        f.setColor(color(hex, 0xFFF29A1F));
+        c.drawCircle(cx, cy, 7.5f, f);
+        TextPaint t = tp(8.5f, true, Color.WHITE);
+        String s = String.valueOf(n);
+        c.drawText(s, cx - t.measureText(s) / 2, cy + 3, t);
+    }
+
+    /** Keeps a running y and starts a new page (with the header) when a block would not fit. */
+    static final class Pager {
+        final PdfDocument doc; PdfDocument.Page page; Canvas c; float y; int pageNo; final String title;
+        Pager(PdfDocument doc, PdfDocument.Page page, Canvas c, float y, int pageNo, String title) { this.doc = doc; this.page = page; this.c = c; this.y = y; this.pageNo = pageNo; this.title = title; }
+        /** True when it had to start a new page. */
+        boolean need(float h) {
+            if (y + h <= H - M) return false;
+            doc.finishPage(page);
+            pageNo++;
+            page = doc.startPage(new PdfDocument.PageInfo.Builder(W, H, pageNo).create());
+            c = page.getCanvas();
+            header(c, title, pageNo);
+            y = M + 30;
+            return true;
+        }
+    }
+
     static Bitmap load(File f, int maxSide) {
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
@@ -142,44 +176,87 @@ public final class Pdfs {
             for (int i = 0; i < ops.length(); i++) y += text(c, "\u2022 " + ops.optString(i), ink, M, y, W - 2 * M) + 4;
             y += 12;
         }
-        c.drawText("Damage summary", M, y, inkB);
-        y += 8;
+        // pages that run on: a new page with a header when the next block would not fit
+        final Pager pg = new Pager(doc, page, c, y, pageNo, "Unit " + unit + " · Pre-existing conditions");
+
+        // what was checked: every element, found or fine, so nothing reads as skipped
+        JSONArray checked = j.optJSONArray("checked");
+        if (checked != null && checked.length() > 0) {
+            pg.need(40);
+            pg.c.drawText("What was checked", M, pg.y, inkB);
+            pg.y += 8;
+            float c1 = M, c2 = M + 150, c3 = W - M - 52;
+            TextPaint th = tp(9.5f, true, 0xFF333333), td = tp(9.5f, false, Color.BLACK);
+            Paint hl = new Paint(); hl.setColor(0xFFF0EEE9);
+            pg.c.drawRect(M, pg.y, W - M, pg.y + 16, hl);
+            pg.c.drawText("Element", c1 + 4, pg.y + 11, th); pg.c.drawText("Condition", c2 + 4, pg.y + 11, th); pg.c.drawText("Photos", c3 + 4, pg.y + 11, th);
+            pg.y += 16;
+            Paint grid = new Paint(); grid.setColor(0xFFBBBBBB); grid.setStrokeWidth(.5f);
+            for (int i = 0; i < checked.length(); i++) {
+                JSONObject r = checked.getJSONObject(i);
+                StaticLayout le = lay(r.optString("el"), td, (int) (c2 - c1 - 8)), lc = lay(r.optString("cond"), td, (int) (c3 - c2 - 8));
+                float h = Math.max(le.getHeight(), lc.getHeight()) + 6;
+                if (pg.need(h + 2)) { pg.c.drawText("What was checked (continued)", M, pg.y, inkB); pg.y += 8; }
+                draw(pg.c, le, c1 + 4, pg.y + 3); draw(pg.c, lc, c2 + 4, pg.y + 3);
+                pg.c.drawText(r.optString("photos"), c3 + 4, pg.y + 12, td);
+                pg.c.drawLine(M, pg.y + h, W - M, pg.y + h, grid);
+                pg.y += h;
+            }
+            pg.y += 18;
+        }
+
+        pg.need(40);
+        pg.c.drawText("Findings", M, pg.y, inkB);
+        pg.y += 8;
         Paint thin = new Paint();
         thin.setColor(0xFF999999);
         thin.setStrokeWidth(0.5f);
-        c.drawLine(M, y, W - M, y, thin);
-        y += 14;
+        pg.c.drawLine(M, pg.y, W - M, pg.y, thin);
+        pg.y += 16;
         JSONArray callouts = j.optJSONArray("callouts");
         if (callouts == null || callouts.length() == 0) {
-            c.drawText("No numbered callouts were marked.", M, y, mute);
-            y += 16;
+            pg.c.drawText("No numbered findings were marked.", M, pg.y, mute);
+            pg.y += 16;
         } else {
             for (int i = 0; i < callouts.length(); i++) {
                 JSONObject co = callouts.getJSONObject(i);
-                if (y > H - M - 30) {
-                    doc.finishPage(page);
-                    pageNo++;
-                    page = doc.startPage(new PdfDocument.PageInfo.Builder(W, H, pageNo).create());
-                    c = page.getCanvas();
-                    header(c, "Unit " + unit + " · Damage summary (continued)", pageNo);
-                    y = M + 30;
-                }
-                c.drawText(String.valueOf(co.optInt("n")), M, y, inkB);
-                float hgt = text(c, co.optString("desc", "(no description)"), ink, M + 28, y - 10, W - 2 * M - 90);
-                c.drawText(co.optString("ref"), W - M - 50, y, mute);
-                y += Math.max(16, hgt + 6);
+                StaticLayout l = lay(co.optString("desc", "(no description)"), ink, W - 2 * M - 90);
+                if (pg.need(Math.max(18, l.getHeight() + 6))) { pg.c.drawText("Findings (continued)", M, pg.y, inkB); pg.y += 16; }
+                badge(pg.c, M + 8, pg.y - 4, co.optInt("n"), co.optString("color"));
+                draw(pg.c, l, M + 24, pg.y - 10);
+                pg.c.drawText(co.optString("ref"), W - M - 50, pg.y, mute);
+                pg.y += Math.max(18, l.getHeight() + 6);
             }
+        }
+        JSONArray legend = j.optJSONArray("legend");
+        if (legend != null && legend.length() > 0) {
+            pg.need(18);
+            float lx = M;
+            TextPaint lp = tp(8.5f, false, 0xFF444444);
+            for (int i = 0; i < legend.length(); i++) {
+                JSONObject le = legend.getJSONObject(i);
+                Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG); dot.setColor(color(le.optString("color"), 0xFFF29A1F));
+                pg.c.drawCircle(lx + 4, pg.y - 3, 4, dot);
+                pg.c.drawText(le.optString("label"), lx + 11, pg.y, lp);
+                lx += 18 + lp.measureText(le.optString("label"));
+            }
+            pg.y += 14;
         }
         JSONArray clips = j.optJSONArray("clips");
         if (clips != null && clips.length() > 0) {
-            y += 12;
-            c.drawText("Video clips", M, y, inkB);
-            y += 16;
-            for (int i = 0; i < clips.length() && y < H - M; i++) {
+            pg.y += 12;
+            pg.need(30);
+            pg.c.drawText("Video clips", M, pg.y, inkB);
+            pg.y += 16;
+            for (int i = 0; i < clips.length(); i++) {
                 JSONObject cl = clips.getJSONObject(i);
-                y += text(c, cl.optString("name") + "  ·  " + cl.optString("range") + (cl.optString("note").isEmpty() ? "" : "  ·  " + cl.optString("note")), ink, M, y - 10, W - 2 * M) + 6;
+                StaticLayout l = lay(cl.optString("name") + "  ·  " + cl.optString("range") + (cl.optString("note").isEmpty() ? "" : "  ·  " + cl.optString("note")), ink, W - 2 * M);
+                pg.need(l.getHeight() + 6);
+                draw(pg.c, l, M, pg.y - 10);
+                pg.y += l.getHeight() + 6;
             }
         }
+        page = pg.page; c = pg.c; pageNo = pg.pageNo;
         doc.finishPage(page);
 
         // Photos, two per page
@@ -213,10 +290,56 @@ public final class Pdfs {
                     c.drawText(p.optString("title"), M, ty, inkB);
                     ty += 4;
                     ty += text(c, p.optString("sub"), mute, M, ty, W - 2 * M) + 2;
-                    text(c, p.optString("note"), ink, M, ty, W - 2 * M);
+                    JSONArray fs = p.optJSONArray("findings");
+                    String note = p.optString("note");
+                    boolean noteIsFinding = false;
+                    if (fs != null) for (int q = 0; q < fs.length(); q++) if (note.equals(fs.getJSONObject(q).optString("text"))) noteIsFinding = true;
+                    if (!noteIsFinding) ty += text(c, note, ink, M, ty, W - 2 * M) + 3;
+                    float limit = top + slotH - 4;
+                    if (fs != null) for (int q = 0; q < fs.length() && ty < limit - 10; q++) {
+                        JSONObject f = fs.getJSONObject(q);
+                        badge(c, M + 7, ty + 6, f.optInt("n"), f.optString("color"));
+                        ty += Math.max(14, text(c, f.optString("text"), ink, M + 20, ty, W - 2 * M - 20)) + 2;
+                    }
                 }
                 doc.finishPage(page);
             }
+        }
+        // statement, inspector, and the original files with their fingerprints
+        String statement = j.optString("statement");
+        JSONArray files = j.optJSONArray("files");
+        if (!statement.isEmpty() || (files != null && files.length() > 0)) {
+            pageNo++;
+            page = doc.startPage(new PdfDocument.PageInfo.Builder(W, H, pageNo).create());
+            Pager fp = new Pager(doc, page, page.getCanvas(), M + 30, pageNo, "Unit " + unit + " · Pre-existing conditions");
+            header(fp.c, fp.title, pageNo);
+            if (!statement.isEmpty()) {
+                fp.c.drawText("Statement", M, fp.y, inkB);
+                fp.y += 8;
+                fp.y += text(fp.c, statement, ink, M, fp.y, W - 2 * M) + 14;
+                fp.c.drawText("Inspector: " + j.optString("inspector") + "  ·  " + j.optString("company", "DR Building and Restoration") + "  ·  " + j.optString("date"), M, fp.y, ink);
+                fp.y += 28;
+            }
+            if (files != null && files.length() > 0) {
+                fp.c.drawText("Original files", M, fp.y, inkB);
+                fp.y += 8;
+                fp.y += text(fp.c, "Each file's SHA-256 fingerprint was recorded by the tablet when the file was first read. Running SHA-256 on the original again gives the same value if it is unchanged. Marked photos are made from these unmarked frames; the drawing is kept separately.", mute, M, fp.y, W - 2 * M) + 8;
+                TextPaint fb = tp(9, true, Color.BLACK), fm = tp(7.5f, false, 0xFF333333);
+                for (int i = 0; i < files.length(); i++) {
+                    JSONObject f = files.getJSONObject(i);
+                    if (fp.need(34)) { fp.c.drawText("Original files (continued)", M, fp.y, inkB); fp.y += 14; }
+                    long sz = f.optLong("size");
+                    fp.c.drawText(f.optString("name") + "   " + f.optString("what") + (f.optString("when").isEmpty() ? "" : "   " + f.optString("when"))
+                            + (sz > 0 ? "   " + String.format(java.util.Locale.US, sz > 1 << 20 ? "%.1f MB" : "%.0f KB", sz > 1 << 20 ? sz / 1048576.0 : sz / 1024.0) : "")
+                            + (f.optInt("changes") > 0 ? "   " + f.optInt("changes") + " changes logged" : ""), M, fp.y, fb);
+                    fp.y += 11;
+                    String sha = f.optString("sha");
+                    fp.c.drawText(sha.isEmpty() ? "fingerprint not recorded yet" : "SHA-256 " + sha, M, fp.y, fm);
+                    fp.y += 16;
+                }
+            }
+            doc.finishPage(fp.page);
+            pageNo = fp.pageNo;
         }
         JSONArray sigs = j.optJSONArray("signatures");
         if (sigs != null && sigs.length() > 0) signatures(doc, filesDir, sigs, "Unit " + unit + " · Pre-existing conditions", ++pageNo);

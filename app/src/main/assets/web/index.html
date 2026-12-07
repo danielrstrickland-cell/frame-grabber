@@ -68,6 +68,7 @@
     </div>
     <div class="ed-body">
       <div class="ed-main">
+        <div id="ed-presets" class="bar tight wrap" hidden></div>
         <div id="ed-stage"><video id="vid" playsinline preload="auto"></video><canvas id="ov"></canvas><div id="ed-msg" hidden></div><button id="ed-zoom" hidden></button></div>
         <div id="ed-transport" class="bar tight">
           <button class="ico" id="tp-b1" aria-label="Back 1 second">-1s</button>
@@ -84,6 +85,7 @@
         </div>
         <div id="tl">
           <div id="tl-track"><div id="tl-clip" hidden></div><div id="tl-head"></div></div>
+          <div id="tl-moments"></div>
           <div id="tl-rows"></div>
           <div class="muted small" id="clip-info"></div>
         </div>
@@ -123,6 +125,7 @@
         <button id="ed-redo" aria-label="Redo">↷</button>
         <button id="ed-del" class="danger" aria-label="Delete selected" hidden>✕</button>
       </div>
+      <div class="ed-side" id="ed-side"></div>
     </div>
     <div id="ed-textrow" class="bar tight" hidden><input id="ed-text" type="text" class="grow" maxlength="80"></div>
   </section>

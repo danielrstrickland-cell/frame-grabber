@@ -31,6 +31,7 @@ public class Bridge {
     private final ExecutorService io = Executors.newFixedThreadPool(3);
     private final ExecutorService scan = Executors.newSingleThreadExecutor();
     private final ExecutorService lister = Executors.newSingleThreadExecutor(); // folder listing never waits behind tag reading
+    private final ExecutorService hasher = Executors.newSingleThreadExecutor(); // whole-file fingerprints, one at a time, out of everyone's way
 
     Bridge(MainActivity act) { this.act = act; }
 
@@ -853,6 +854,27 @@ public class Bridge {
         });
     }
 
+    /**
+     * SHA-256 of a whole file: kind "uri" = a video in your folders, "rel" = a file the app made. {sha256, size, ms}.
+     * Recorded when a video is first seen and when a frame is grabbed, so a report can show the files are unchanged.
+     */
+    @JavascriptInterface public void hashFile(String cb, String kind, String target) {
+        bg(hasher, cb, () -> {
+            long t0 = System.currentTimeMillis();
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            long size = 0;
+            try (java.io.InputStream in = "rel".equals(kind) ? new FileInputStream(new File(files(), target)) : cr().openInputStream(Uri.parse(target))) {
+                if (in == null) throw new Exception("can't open the file");
+                byte[] b = new byte[1 << 20];
+                int n;
+                while ((n = in.read(b)) > 0) { md.update(b, 0, n); size += n; }
+            }
+            StringBuilder hex = new StringBuilder();
+            for (byte x : md.digest()) hex.append(String.format(java.util.Locale.US, "%02x", x));
+            return new JSONObject().put("sha256", hex.toString()).put("size", size).put("ms", System.currentTimeMillis() - t0);
+        });
+    }
+
     /** Forgets what the speed tests found, so the next copy of each kind of video tests again. */
     @JavascriptInterface public void tuneReset(String cb) { bg(io, cb, () -> { Soft.forget(act); return PrepService.status(act); }); }
 
@@ -943,6 +965,7 @@ public class Bridge {
         io.shutdownNow();
         scan.shutdownNow();
         lister.shutdownNow();
+        hasher.shutdownNow();
     }
 
     static void copy(java.io.InputStream in, OutputStream out) throws java.io.IOException {

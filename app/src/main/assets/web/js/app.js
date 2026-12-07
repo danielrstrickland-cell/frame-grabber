@@ -10,6 +10,7 @@ import { pull, pushSoon, dailySoon } from './sync.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
 import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
+import { checkedRows, STATUS } from './checklist.js';
 
 const $ = id => document.getElementById(id);
 loadState();
@@ -478,8 +479,14 @@ async function makePdf(u, btn) {
       unit: u, stack: stackOf(u), floor: floorOf(u),
       inspector: S.settings.inspector, company: S.settings.company, address: S.settings.address,
       date: fmtDay(Math.max(...shots.map(s => s.takenAt || s.created))),
-      photos: shots.map(s => ({ file: s.final, title: 'Photo ' + s.seq, sub: `${fmtTime(s.t)} into ${(S.videos[s.videoId] || {}).name || 'video'}`, note: s.note || '' })),
-      callouts: calloutsFor(u),
+      photos: shots.map(s => ({ file: s.final, title: 'Photo ' + s.seq, sub: `${fmtTime(s.t)} into ${(S.videos[s.videoId] || {}).name || 'video'}`, note: s.note || '',
+        findings: (s.anns || []).filter(a => a.type === 'callout').sort((a, b) => a.n - b.n).map(a => ({ n: a.n, text: a.desc || '', color: a.color || STATUS.pre.color })) })),
+      callouts: calloutsFor(u).map(c => { const s = S.shots[c.shot]; const a = s && (s.anns || []).find(x => x.type === 'callout' && x.n === c.n); return { ...c, color: (a && a.color) || '' }; }),
+      checked: checkedRows(u),
+      legend: Object.values(STATUS).map(x => ({ label: x.label, color: x.color })),
+      statement: (S.settings.statement || `These photos and videos record the conditions present at Unit ${u} before ${S.settings.company || 'D R Building & Restoration'} began work there. They describe what was visible on the day; they do not give a cause. The original video and unmarked frames are kept and can be supplied on request.`),
+      files: vids.map(v => ({ name: v.name, what: 'Original video', when: fmtDate(v.start || v.modified), size: v.shaSize || v.size || 0, sha: v.sha256 || '' }))
+        .concat(shots.map(s => ({ name: 'Photo ' + s.seq + ' (unmarked frame)', what: `${fmtTime(s.t)} into ${(S.videos[s.videoId] || {}).name || 'video'}`, when: fmtDate(s.created || s.takenAt), size: s.rawSize || 0, sha: s.rawSha || '', changes: (s.log || []).length }))),
       clips: vids.flatMap(v => (v.clips || []).map((c, i) => ({ name: `Unit${u}_clip${i + 1}`, range: `${fmtTime(c.t0)} – ${fmtTime(c.t1)} of ${v.name}`, note: c.note || '' }))),
     };
     if (on('modelpdf') && building) {
@@ -548,12 +555,32 @@ async function rescan(quiet) {
     regroup(); save(); renderVideos();
     const toRead = Object.values(S.videos).filter(v => !v.qr && v.tagSrc !== 'you' && !v.trashed && !v.dupOf);
     if (toRead.length) await readQr(toRead, true);
+    fingerprintVideos(); // in the background, one video at a time
     if (!quiet || fresh.length) ui.toast(fresh.length ? `${fresh.length} new video${fresh.length > 1 ? 's' : ''}` : 'No new videos');
   } finally {
     scanning = false; $('src-scan').textContent = 'Rescan'; ui.changed();
   }
 }
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+
+/**
+ * A SHA-256 of every video the first time it is seen, so a report can show the original is unchanged. Runs on its own thread,
+ * one file at a time; a 4K video of a few GB takes under a minute. Videos already done are skipped.
+ */
+let fingerprinting = false;
+async function fingerprintVideos() {
+  if (fingerprinting || !isTablet) return;
+  fingerprinting = true;
+  let n = 0;
+  try {
+    for (const v of Object.values(S.videos)) {
+      if (v.sha256 || v.trashed || v.dupOf || !v.uri) continue;
+      try { const h = await N.hashFile('uri', v.uri); v.sha256 = h.sha256; v.shaSize = h.size; v.shaAt = Date.now(); n++; save(); }
+      catch (x) { v.shaErr = x.message; }
+    }
+  } finally { fingerprinting = false; }
+  if (n) logEvent('evidence', 'fingerprinted ' + n + ' videos');
+}
 
 async function readQr(list, quiet) {
   const btn = $('qr-read'); let found = 0, asked = 0;
@@ -929,6 +956,7 @@ function renderSettings() {
     <div class="sw"><span>Stack</span>${tog('stack', st.stamp.stack)}</div>
     <div class="sw"><span>GPS (when the video has it)</span>${tog('gps', st.stamp.gps)}</div>
     <div class="sw"><span>DR watermark</span>${tog('logo', st.stamp.logo)}</div>
+    <div class="sw"><span>Keep sound in clips <small class="muted">(off: residents' voices stay out of anything shared)</small></span>${tog('clipSound', st.clipSound, 'data-set')}</div>
     <p class="muted small">Watermark corner</p>
     <div class="corners">${Object.entries(corners).map(([k, l]) => `<button data-corner="${k}" class="${st.wmCorner === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="card"><h3>Playback copy quality</h3><p class="muted small">iPhone HDR videos can't be decoded by this tablet's chip, so the app makes a copy to play. Sharper copies take longer to make; each video is only copied once. Grab photo always uses the original at full size, whatever you pick here.</p>
@@ -999,6 +1027,7 @@ $('settings').addEventListener('change', e => {
 $('settings').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.goto) { openSecs.add(b.dataset.goto); renderSettings(); const d = document.querySelector(`[data-sec="${b.dataset.goto}"]`); if (d) d.scrollIntoView({ block: 'start' }); return; }
+  if (b.dataset.set) { S.settings[b.dataset.set] = !S.settings[b.dataset.set]; save(); renderSettings(); return; }
   if (b.dataset.stamp) { S.settings.stamp[b.dataset.stamp] = !S.settings.stamp[b.dataset.stamp]; save(); renderSettings(); }
   if (b.dataset.corner) { S.settings.wmCorner = b.dataset.corner; save(); renderSettings(); }
   if (b.dataset.mstyle) { S.settings.model.style = b.dataset.mstyle; save(); if (building) building.setStyle(b.dataset.mstyle); renderSettings(); }

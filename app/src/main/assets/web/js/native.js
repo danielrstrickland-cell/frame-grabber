@@ -94,6 +94,7 @@ export const N = {
   tuneReset: () => call('tuneReset'),
   tabletTest: (part, arg) => call('tabletTest', part, JSON.stringify(arg || {})),
   checkUpdate: () => call('checkUpdate'),
+  hashFile: (kind, target) => call('hashFile', kind, target),
   getUpdate: url => call('getUpdate', url),
   takeNativeLog: () => { try { return JSON.parse(hasNative ? window.Native.takeNativeLog() : '[]'); } catch (e) { return []; } },
   notifSettings: () => { if (hasNative) window.Native.notifSettings(); },
@@ -158,7 +159,13 @@ const mock = {
   readBackup(id) { done(id, null); },
   scanTag(id, uri) { done(id, uri.endsWith('#0') ? { unit: '406', src: 'qr' } : uri.endsWith('#3') ? { unit: '409', src: 'ocr' } : {}, 300); },
   downloadSpeech(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('speech', { pct: p }), 200 * (i + 1))); setTimeout(() => { mockSpeech = true; window.__nativeCb(id, true, true); }, 900); },
-  transcribe(id, uri, s, e) { done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
+  transcribe(id, uri, s, e) {
+    if (e - s > 20000) { // a whole video: a sample walk-through with word times
+      const said = ['start unit four zero eight balcony', 'overview', 'floor tile', 'floor crack by the drain six inches', 'floor splatter paint by the door', 'edge chip at the front two inches', 'railing aluminum picket', 'railing rust second post from the left', 'wall left good', 'slider three panel impact', 'slider glass scratch right panel four inches', 'slider track debris', 'no screen', 'shutters accordion in place good', 'end unit four zero eight'];
+      let t = 1; const words = [];
+      said.forEach(l => { l.split(' ').forEach(w => { words.push({ w, s: t, e: t + .35 }); t += .42; }); t += 2.8; });
+      done(id, { text: said.join(' '), words }, 600); return;
+    } done(id, s < 1000 && uri.endsWith('#1') ? { text: 'unit five oh eight starting at the top', unit: '508' } : { text: 'hairline crack by the left post rust stain under it' }, 500); },
   scaleCards(id) { done(id, 'pdf/DR_scale_cards.pdf'); },
   prepStart(id, json) {
     const jobs = JSON.parse(json), P = mockPrep; Object.assign(P, { running: true, total: jobs.length, made: 0, skipped: 0, failed: 0, left: jobs.length, note: '', results: {}, files: P.files || [] });
@@ -175,6 +182,7 @@ const mock = {
   prepStop(id) { mockPrep.running = false; mockPrep.note = 'Stopped'; done(id, JSON.parse(JSON.stringify(mockPrep))); },
   prepStatus(id) { done(id, JSON.parse(JSON.stringify(mockPrep))); },
   tuneReset(id) { mockPrep.learned = {}; done(id, JSON.parse(JSON.stringify(mockPrep))); },
+  hashFile(id, kind, t) { let h = 0; for (const c of String(t)) h = (h * 31 + c.charCodeAt(0)) >>> 0; done(id, { sha256: h.toString(16).padStart(8, '0').repeat(8), size: 5e7, ms: 400 }, 200); },
   checkUpdate(id) { done(id, { have: 38, latest: 39, tag: 'fg-39', url: 'https://github.com/danielrstrickland-cell/frame-grabber/releases/download/fg-39/frame-grabber.apk', size: 73e6, at: new Date().toISOString() }, 300); },
   getUpdate(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('update', { pct: p }), 200 * (i + 1))); done(id, { mb: 70 }, 900); },
   tabletTest(id, part) {

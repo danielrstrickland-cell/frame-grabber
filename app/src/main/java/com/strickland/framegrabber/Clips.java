@@ -465,6 +465,8 @@ public final class Clips {
                 ImmutableList<TextureOverlay> overlays = ImmutableList.of(overlay);
                 EditedMediaItem edited = new EditedMediaItem.Builder(item)
                         .setEffects(new Effects(ImmutableList.of(), ImmutableList.of(new OverlayEffect(overlays))))
+                        // shared clips leave the sound out unless asked: a resident's voice needs their consent (Florida 934.03)
+                        .setRemoveAudio(job.optBoolean("mute", true))
                         .build();
                 return new Composition.Builder(new EditedMediaItemSequence(edited)).setHdrMode(hdrMode).build();
             }, bitrate, out, done);

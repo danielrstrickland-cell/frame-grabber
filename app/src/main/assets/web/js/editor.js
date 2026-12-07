@@ -3,6 +3,8 @@ import { logEvent } from './state.js';
 import { S, save, uid, fmtTime, fmtClock, nextCallout, safeName, shotsFor, esc, queueDrive } from './state.js';
 import { N, mediaUrl, fileUrl, onNative } from './native.js';
 import { drawAnns, drawAnn, hitAnn, drawStampAndMark, loadImage, renderPhoto, stampTemplate } from './render.js';
+import { STATUS, ELEMENTS, PRESETS, elById, condById, momentsFrom, captionOf, checkFor, SCRIPT, SCRIPT_RULES } from './checklist.js';
+import { unitMeta } from './state.js';
 
 const $ = id => document.getElementById(id);
 const FRAME = 1 / 30;
@@ -16,6 +18,7 @@ export function createEditor(ui, onNote) {
     tool: 'circle', color: S.settings.color || '#e3262b', size: 1,
     sel: null, drag: null, undo: [], redo: [],
     clipIn: null, clipOut: null,
+    preset: null, nextEl: 'floor', status: 'pre', pendingMoment: null, // pre-existing findings: what the next tap on a photo marks
   };
 
   const anns = () => E.mode === 'photo' && E.shot ? (E.shot.anns = E.shot.anns || []) : E.video ? (E.video.anns = E.video.anns || []) : [];
@@ -160,6 +163,7 @@ export function createEditor(ui, onNote) {
     }
     const base = { id: uid('a'), type: E.tool, color: E.color, size: E.size, x0: x, y0: y, x1: x, y1: y };
     if (E.mode === 'video') { base.t0 = +vid.currentTime.toFixed(3); base.t1 = Math.min(vid.duration || 1e9, base.t0 + 4); }
+    if (E.mode === 'photo' && E.preset) { base.type = 'circle'; base.color = STATUS[E.status].color; base.finding = true; }
     if (E.tool === 'text') {
       const t = $('ed-text').value.trim();
       if (!t) { ui.toast('Type the text first, then tap where it goes'); $('ed-text').focus(); return; }
@@ -200,6 +204,7 @@ export function createEditor(ui, onNote) {
       const a = d.a;
       const big = Math.hypot(a.x1 - a.x0, (a.y1 - a.y0) * ov.height / ov.width) > .012;
       if (a.type === 'callout') { if (!big) { a.x1 = null; a.y1 = null; } }
+      else if (a.finding && !big) { const r = .05; a.x0 -= r * ov.height / ov.width; a.x1 = a.x0 + 2 * r * ov.height / ov.width; a.y0 -= r; a.y1 = a.y0 + 2 * r; } // a tap: a standard circle
       else if (a.type === 'pen' ? a.pts.length < 3 : !big) { draw(); return; }
       if (a.type === 'zoom') {
         const r = .13, bx = Math.max(a.x0, a.x1), by = Math.min(a.y0, a.y1);
@@ -207,6 +212,7 @@ export function createEditor(ui, onNote) {
       }
       snap(); anns().push(a); E.sel = a.id;
       if (a.type === 'callout') $('ed-text').value = '';
+      if (a.finding) addFinding(a);
     }
     save(); refresh();
   };
@@ -230,7 +236,8 @@ export function createEditor(ui, onNote) {
   $('ed-redo').addEventListener('click', () => { if (!E.redo.length) return; E.undo.push(JSON.stringify(anns())); restore(E.redo.pop()); save(); refresh(); });
   $('ed-del').addEventListener('click', () => {
     if (!E.sel) return; snap();
-    const arr = anns(); const i = arr.findIndex(a => a.id === E.sel); if (i >= 0) arr.splice(i, 1);
+    const arr = anns(); const i = arr.findIndex(a => a.id === E.sel);
+    if (i >= 0) { const of = arr[i].of; arr.splice(i, 1); if (of) { const k = arr.findIndex(a => a.id === of); if (k >= 0) arr.splice(k, 1); } }
     E.sel = null; save(); refresh();
   });
   $('ed-text').addEventListener('change', () => {
@@ -465,6 +472,23 @@ export function createEditor(ui, onNote) {
       const name = a.type === 'callout' ? 'callout ' + a.n : a.type === 'text' ? '“' + (a.text || '').slice(0, 14) + '”' : a.type;
       return `<div class="tl-row"><div class="tl-bar${a.id === E.sel ? ' sel' : ''}" data-id="${a.id}" style="left:${l}%;width:${w}%;--c:${esc(a.color)}"><span class="h l" data-h="0"></span><b>${esc(name)}</b><span class="h r" data-h="1"></span></div></div>`;
     }).join('');
+    const ms = E.video.moments || [];
+    // chips stack in up to three lanes so findings said close together don't cover each other
+    const tw = $('tl-track').clientWidth || 600, ends = [];
+    let lanes = 1;
+    const html = ms.map((m, i) => {
+      const bad = m.cond && m.cond.length;
+      if (!bad && !m.ok && !m.na) return '';
+      const label = (m.shot ? '✓ ' : '') + (bad ? captionOf(m).replace(/ — .*/, '') : captionOf(m));
+      const px = m.t / d * tw, w = Math.min(180, label.length * 6.4 + 22);
+      let lane = ends.findIndex(e => e < px - w / 2 - 4);
+      if (lane < 0) lane = ends.length < 3 ? ends.length : ends.indexOf(Math.min(...ends));
+      ends[lane] = px + w / 2; lanes = Math.max(lanes, lane + 1);
+      const l = Math.min(97, Math.max(3, m.t / d * 100));
+      return `<button class="tl-m${bad ? '' : ' ok'}${m.shot ? ' done' : ''}" data-m="${i}" style="left:${l}%;top:${lane * 30}px" title="${esc(m.text || '')}">${esc(label)}</button>`;
+    }).join('');
+    $('tl-moments').innerHTML = html;
+    $('tl-moments').style.height = (html ? lanes * 30 : 0) + 'px';
     playhead();
   }
   $('tl-track').addEventListener('pointerdown', e => {
@@ -517,6 +541,7 @@ export function createEditor(ui, onNote) {
         id: clip.id, uri: v.uri, proxy: v.proxy || '', t0: clip.t0, t1: clip.t1, width: v.w || vid.videoWidth, height: v.h || vid.videoHeight, fps: 30,
         anns: (v.anns || []).filter(a => a.t1 >= clip.t0 && a.t0 <= clip.t1), unit: v.unit, startMs: v.start,
         corner: S.settings.wmCorner, logo: S.settings.stamp.logo, dateOn: S.settings.stamp.date, stamp: stampTemplate(v.unit, v.location),
+        mute: !S.settings.clipSound,
       });
       clip.rel = r.rel; clip.status = 'done';
       const folders = ['Stack ' + (+String(v.unit).slice(-2)), 'Unit ' + v.unit];
@@ -555,7 +580,17 @@ export function createEditor(ui, onNote) {
       const seq = shotsFor(unit).reduce((m, s) => Math.max(m, s.seq || 0), 0) + 1;
       const carried = visible().map(a => { const c = JSON.parse(JSON.stringify(a)); delete c.t0; delete c.t1; c.id = uid('a'); return c; });
       const shot = { id, unit, videoId: E.video.id, t, takenAt: E.video.start + t * 1000, raw: r.file, w: r.w, h: r.h, anns: carried, note: '', seq, created: Date.now(), saved: false };
+      shot.log = [{ at: Date.now(), what: 'frame grabbed at ' + fmtTime(t) + ' of ' + E.video.name }];
+      const m = momentNear(E.video, t);
+      if (m) {
+        m.shot = id;
+        E.nextEl = m.el;
+        E.preset = m.cond && m.cond.length ? { cond: m.cond[0], el: m.el, caption: captionOf(m), from: 'your narration at ' + fmtTime(m.t) } : null;
+        shot.heard = captionOf(m);
+        if (!shot.note) shot.note = shot.heard; // what you said beats the raw words around the grab
+      }
       S.shots[id] = shot; save(); ui.changed();
+      N.hashFile('rel', r.file).then(h => { shot.rawSha = h.sha256; shot.rawSize = h.size; save(); }).catch(() => {});
       await openPhoto(shot);
       noteFromAudio(shot, true);
       if (onNote) onNote(shot);
@@ -635,6 +670,8 @@ export function createEditor(ui, onNote) {
     const lab = (shot.anns || []).filter(a => a.type === 'text').map(a => a.text).join(' ') || (shot.anns || []).filter(a => a.type === 'callout' && a.desc).map(a => a.desc)[0] || '';
     shot.name = `Unit${shot.unit}_${String(shot.seq).padStart(2, '0')}${lab ? '_' + safeName(lab) : ''}.jpg`;
     shot.saved = true; shot.finalAt = Date.now(); shot.exported = false;
+    const nf = (shot.anns || []).filter(a => a.type === 'callout').length;
+    (shot.log = shot.log || []).push({ at: Date.now(), what: 'saved with ' + (shot.anns || []).length + ' markups' + (nf ? ', ' + nf + ' numbered findings' : '') });
     if (S.settings.output) {
       try {
         await N.exportFile(S.settings.output.tree, ['Stack ' + (+String(shot.unit).slice(-2)), 'Unit ' + shot.unit], shot.name, shot.final, 'image/jpeg');
@@ -658,6 +695,7 @@ export function createEditor(ui, onNote) {
       E.video = v;
       $('ed-msg').hidden = true;
       startVideo(v);
+      if (v.unit && !v.listened && N.speechReady()) setTimeout(() => { if (E.video === v) listen(v, false); }, 1500); // hear the narration once, in the background
     } else E.video = v;
     if (atTime != null) vid.addEventListener('loadedmetadata', () => { vid.currentTime = atTime; }, { once: true });
     ui.showView('editor');
@@ -689,7 +727,9 @@ export function createEditor(ui, onNote) {
     $('ed-sub').textContent = photo ? `${fmtTime(E.shot.t)} into ${v ? v.name : ''}` : (v ? (unit ? 'Unit ' + unit + (v.tagSrc === 'qr' ? ' · read from QR' : v.tagSrc === 'group' ? ' · same group' : '') : 'No unit yet') : '');
     $('ed-unit').textContent = unit ? 'Unit ' + unit : 'Set unit';
     $('ed-unit').classList.toggle('none', !unit);
-    refreshTools(); timeline(); refreshClip(); draw();
+    $('ed-presets').hidden = !photo;
+    if (photo) $('ed-msg').hidden = true; // a player message belongs to the video, not the photo
+    refreshTools(); timeline(); refreshClip(); draw(); renderSide(); renderPresets();
   }
   $('ed-unit').addEventListener('click', () => {
     if (E.mode === 'photo') { ui.pickUnit(E.shot.unit, u => { if (!u) return; E.shot.unit = u; save(); refresh(); ui.changed(); }); return; }
@@ -697,8 +737,140 @@ export function createEditor(ui, onNote) {
     ui.pickUnit(E.video.unit, u => { E.video.unit = u; E.video.tagSrc = u ? 'you' : ''; save(); refresh(); ui.changed(); });
   });
 
+  // ---------- pre-existing conditions: narration moments, finding presets, the checklist ----------
+  /** The moment you named closest before this time (you say it, then hold the camera on it). */
+  function momentNear(v, t) {
+    const ms = (v && v.moments) || [];
+    if (E.pendingMoment != null && ms[E.pendingMoment] && Math.abs(ms[E.pendingMoment].t - t) < 15) { const m = ms[E.pendingMoment]; E.pendingMoment = null; return m; }
+    let best = null;
+    ms.forEach(m => { if (m.cond && m.cond.length && m.t <= t + 1.5 && t - m.t < 8 && (!best || m.t > best.t)) best = m; });
+    return best;
+  }
+  $('tl-moments').addEventListener('click', e => {
+    const b = e.target.closest('[data-m]'); if (!b || !E.video) return;
+    const i = +b.dataset.m, m = (E.video.moments || [])[i]; if (!m) return;
+    E.pendingMoment = i; vid.pause(); vid.currentTime = Math.min((vid.duration || 1e9) - .1, m.t + 1.2); // you name it, then point at it
+    ui.toast(captionOf(m) + ' · tap Grab photo when it is in view');
+  });
+
+  /** A circle drawn with a finding preset gets its numbered badge, joined to it, and a caption. */
+  function addFinding(circle) {
+    const unit = E.shot.unit, p = E.preset || {};
+    const el = p.el || E.nextEl, cond = p.cond;
+    const x = Math.max(circle.x0, circle.x1), y = Math.min(circle.y0, circle.y1);
+    const n = nextCallout(unit);
+    const cap = p.caption && p.el === el && p.cond === cond ? p.caption : captionOf({ el, cond: cond ? [cond] : [] });
+    const badge = { id: uid('a'), type: 'callout', color: circle.color, size: circle.size, n, x0: Math.min(.96, x + .035), y0: Math.max(.04, y - .02), x1: (circle.x0 + circle.x1) / 2 + (x - (circle.x0 + circle.x1) / 2) * .72, y1: (circle.y0 + circle.y1) / 2 - ((circle.y1 - circle.y0) / 2) * .72,
+      desc: cap, el, cond: cond || '', status: E.status, of: circle.id, from: p.from || 'marked on the photo' };
+    circle.of = badge.id;
+    anns().push(badge);
+    if (p.caption) E.preset = { cond: p.cond, el: p.el }; // the narration caption is used once; the button stays on for more of the same
+    if (!E.shot.note) { E.shot.note = cap; $('ed-note').value = cap; }
+    (E.shot.log = E.shot.log || []).push({ at: Date.now(), what: 'finding ' + n + ' added: ' + cap });
+  }
+  function setStatus(a, st) {
+    snap(); a.status = st; a.color = STATUS[st].color;
+    const c = anns().find(x => x.id === a.of); if (c) c.color = a.color;
+    save(); refresh();
+  }
+
+  function renderPresets() {
+    const box = $('ed-presets'); if (!box || box.hidden) return;
+    box.innerHTML = '<span class="muted small">Finding:</span>' + PRESETS.map(id => `<button data-preset="${id}" class="${E.preset && E.preset.cond === id ? 'on' : ''}">${esc(condById(id).label)}</button>`).join('')
+      + `<button data-preset="" class="${E.preset && !E.preset.cond ? 'on' : ''}">Other…</button>`;
+  }
+  $('ed-presets').addEventListener('click', e => {
+    const b = e.target.closest('[data-preset]'); if (!b) return;
+    const id = b.dataset.preset;
+    E.preset = E.preset && E.preset.cond === id && !E.preset.caption ? null : { cond: id, el: E.nextEl };
+    if (E.preset) { E.tool = 'circle'; refreshTools(); }
+    renderPresets();
+  });
+
+  /** Listen to the whole video once and keep what you named (the words go in a file; only the moments stay in the state). */
+  let listening = null;
+  async function listen(v, loud) {
+    if (!v || listening) return;
+    if (!N.speechReady()) { if (loud) ui.toast('Download the speech model in Settings first'); return; }
+    listening = v.id; renderSide();
+    try {
+      const r = await N.transcribe(v.uri, 0, (v.duration || 0) + 1000);
+      const words = (r && r.words) || [];
+      try { await N.writeText('speech/' + v.id + '.json', JSON.stringify(words)); } catch (x) { /* the moments are what matter */ }
+      v.moments = momentsFrom(words); v.listened = Date.now(); save();
+      logEvent('speech', `${v.name}: ${words.length} words, ${v.moments.filter(m => m.cond && m.cond.length).length} findings named`);
+      if (loud) ui.toast(v.moments.length ? `Heard ${v.moments.filter(m => m.cond && m.cond.length).length} findings and ${v.moments.length} items` : 'Nothing from the checklist heard in this video');
+    } catch (x) { if (loud) ui.toast('Could not listen: ' + x.message); }
+    listening = null;
+    if (E.video === v) { timeline(); renderSide(); }
+  }
+
+  function renderSide() {
+    const box = $('ed-side'); if (!box) return;
+    const photo = E.mode === 'photo';
+    const unit = photo ? E.shot && E.shot.unit : E.video && E.video.unit;
+    if (photo && E.shot) {
+      const fs = (E.shot.anns || []).filter(a => a.type === 'callout').sort((a, b) => a.n - b.n);
+      box.innerHTML = `<div class="panel"><h4>Next finding on</h4><select id="sd-el">${ELEMENTS.filter(e => !e.noCheck).map(e => `<option value="${e.id}"${E.nextEl === e.id ? ' selected' : ''}>${esc(e.label)}</option>`).join('')}</select>
+        <div class="sd-st">${Object.entries(STATUS).map(([k, s]) => `<button data-st="${k}" class="${E.status === k ? 'on' : ''}" style="--c:${s.color}"><i></i>${esc(s.label)}</button>`).join('')}</div>
+        <p class="muted small">Pick a finding above the photo, then tap or circle it.${E.preset && E.preset.from ? ' <b>From ' + esc(E.preset.from) + ':</b> ' + esc(E.preset.caption || '') : ''}</p></div>
+        <div class="panel"><h4>Findings on this photo</h4>${fs.length ? fs.map(a => `<div class="sd-f" data-fid="${a.id}"><span class="sd-n" style="background:${esc(a.color)}">${a.n}</span><div class="grow">
+          <input data-fdesc="${a.id}" value="${esc(a.desc || '')}" placeholder="What it is, where, how big">
+          <div class="sd-st small">${Object.entries(STATUS).map(([k, s]) => `<button data-fst="${k}" data-for="${a.id}" class="${(a.status || 'pre') === k ? 'on' : ''}" style="--c:${s.color}"><i></i>${esc(s.label.split(' ')[0])}</button>`).join('')}</div></div>
+          <button data-fdel="${a.id}" class="danger" aria-label="Remove finding">✕</button></div>`).join('') : '<p class="muted small">None yet.</p>'}
+        ${E.shot.rawSha ? `<p class="muted small">🔒 Untouched frame kept · fingerprint ${esc(E.shot.rawSha.slice(0, 10))}… · ${(E.shot.log || []).length} changes logged</p>` : ''}</div>`;
+      return;
+    }
+    if (!E.video) { box.innerHTML = ''; return; }
+    const v = E.video, ms = v.moments || [];
+    const rows = unit ? checkFor(unit) : [];
+    const chip = r => r.st === 'noted' ? `<span class="st n">● ${r.n} noted</span>` : r.st === 'heard-noted' ? `<span class="st n">● on video</span>`
+      : r.st === 'ok' ? `<span class="st ok">✓ no defects</span>` : r.st === 'na' ? `<span class="st na">— not present</span>` : r.st === 'heard' ? `<span class="st hd">◐ filmed</span>` : `<span class="st">○ not covered</span>`;
+    box.innerHTML = `${unit ? `<div class="panel"><h4>Unit ${esc(unit)} · checklist</h4><div class="ck">${rows.map(r => `<button class="ck-row" data-ck="${r.id}"><span>${esc(r.label)}${r.type ? ` <small class="muted">${esc(r.type)}</small>` : ''}</span>${r.field ? `<span class="st fa">${esc(r.field)}</span>` : chip(r)}</button>`).join('')}</div>
+        <p class="muted small">Fills in from your photos and narration. Tap a row to set it yourself.</p></div>` : '<div class="panel"><p class="small">Set the unit to see its checklist.</p></div>'}
+      <div class="panel"><h4>Narration</h4>${listening === v.id ? '<p class="small">◐ Listening to the video…</p>'
+        : v.listened ? `<p class="small">${ms.filter(m => m.cond && m.cond.length).length} findings and ${ms.length} items heard · ${ms.filter(m => m.shot).length} grabbed</p>` : '<p class="small muted">Not listened to yet.</p>'}
+        <div class="row wrap"><button id="sd-listen">${v.listened ? 'Listen again' : 'Listen for findings'}</button><button id="sd-script">Walk-through script</button></div></div>`;
+  }
+  $('ed-side').addEventListener('change', e => {
+    if (e.target.id === 'sd-el') { E.nextEl = e.target.value; if (E.preset) E.preset = { cond: E.preset.cond, el: E.nextEl }; renderSide(); return; }
+    const id = e.target.dataset.fdesc;
+    if (id) { const a = anns().find(x => x.id === id); if (a) { snap(); a.desc = e.target.value.trim(); (E.shot.log = E.shot.log || []).push({ at: Date.now(), what: 'finding ' + a.n + ' caption: ' + a.desc }); save(); draw(); } }
+  });
+  $('ed-side').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.st) { E.status = b.dataset.st; renderSide(); return; }
+    if (b.dataset.fst) { const a = anns().find(x => x.id === b.dataset.for); if (a) setStatus(a, b.dataset.fst); return; }
+    if (b.dataset.fdel) { E.sel = b.dataset.fdel; $('ed-del').click(); return; }
+    if (b.id === 'sd-listen') { listen(E.video, true); return; }
+    if (b.id === 'sd-script') { scriptSheet(); return; }
+    if (b.dataset.ck) { checkSheet(E.video && E.video.unit, b.dataset.ck); return; }
+  });
+
+  function scriptSheet() {
+    ui.modal(`<h3>Walk-through script</h3><p class="muted small">Film every unit in this order and say these phrases: the tablet listens for them, puts each defect on the timeline and fills in the checklist.</p>
+      <ol class="script">${SCRIPT.map(x => `<li><b>${esc(x.say)}</b><div class="small">${esc(x.what)}</div></li>`).join('')}</ol>
+      <h4>How to say it</h4><ul class="small">${SCRIPT_RULES.map(r => `<li>${esc(r)}</li>`).join('')}</ul>
+      <h4>Words it knows</h4><p class="small"><b>Elements:</b> ${ELEMENTS.filter(e => !e.noCheck).map(e => esc(e.words.slice(-1)[0] === e.words[0] ? e.words[0] : e.words.filter(w => !w.includes(' ')).slice(-1)[0] || e.words[0])).join(', ')}.<br>
+      <b>Conditions:</b> ${PRESETS.concat(['spall', 'dent', 'bent', 'efflor', 'mildew', 'fogged', 'etched', 'stiff', 'prior']).map(id => esc(condById(id).words.slice(-1)[0])).join(', ')}, and “good” when there is nothing.</p>
+      <div class="row"><button data-close class="go">Done</button></div>`, e => { if (e.target.closest('[data-close]')) ui.closeModal(); });
+  }
+  function checkSheet(unit, elId) {
+    if (!unit) return;
+    const e = elById(elId), m = unitMeta(unit); m.check = m.check || {}; const cur = m.check[elId] || {};
+    ui.modal(`<h3>${esc(e.label)} · Unit ${esc(unit)}</h3>
+      <div class="row wrap">${[['ok', 'No defects'], ['na', 'Not present'], ['', 'Not covered yet']].map(([k, l]) => `<button data-cst="${k}" class="${(cur.st || '') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      ${e.types ? `<h4>Type</h4><div class="row wrap">${e.types.map(t => `<button data-ctype="${esc(t)}" class="${cur.type === t ? 'on' : ''}">${esc(t)}</button>`).join('')}</div>` : ''}
+      <p class="muted small">Findings on photos always count, whatever is set here.</p><div class="row"><button data-close class="go">Done</button></div>`, ev => {
+      const b = ev.target.closest('button'); if (!b) return;
+      if (b.dataset.cst != null) { cur.st = b.dataset.cst || undefined; m.check[elId] = cur; save(); ui.closeModal(); renderSide(); return; }
+      if (b.dataset.ctype) { cur.type = cur.type === b.dataset.ctype ? '' : b.dataset.ctype; m.check[elId] = cur; save(); checkSheet(unit, elId); renderSide(); return; }
+      if (b.dataset.close != null) { ui.closeModal(); }
+    });
+  }
+
   refreshTools();
-  return { openVideo, openPhoto, finalize, back: () => { if (E.mode === 'photo') { backToVideo(); return true; } return false; }, get state() { return E; }, refresh, placeNative,
+  return { openVideo, listen, openPhoto, finalize, back: () => { if (E.mode === 'photo') { backToVideo(); return true; } return false; }, get state() { return E; }, refresh, placeNative,
     aiLine: () => { if (E.mode === 'photo' && E.shot) aiLine(E.shot); },
     playersTried: () => (S.settings.playback || {}), resetPlayers: () => { S.settings.playback = {}; save(); } };
 }

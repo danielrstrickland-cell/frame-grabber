@@ -156,6 +156,19 @@ Read this first and open only the files the task touches.
   phone player when `hwPlays === false`. (3) Folder listing has its own thread (`lister`): it waited behind tag reading (79 s in the
   test). (4) building.js `batchTiles()` merges the ~900 tile meshes into one per material + shadow setting (18 meshes); taps use
   `hitData()` (per-triangle owner -> userData). `census()` counts meshes per group for tests.
+- fg-41 pre-existing conditions markup (owner approved the mockups 12/07 and asked for scratches, debris, dust, droppings and material
+  splatter, door/window types, railing/window/slider/screen/tile condition, plus a spoken script): `js/checklist.js` holds one vocabulary
+  (`ELEMENTS` with spoken words, types and parts; `CONDS`; `STATUS` colours pre/dur/fix/ref; `SCRIPT` + `SCRIPT_RULES`), `momentsFrom(words)`
+  (Vosk words -> {t, el, part, cond, mat, size, where, ok, na, type}), `captionOf`, `checkFor(u)` (your taps in `unitMeta(u).check` >
+  photo findings > narration) and `checkedRows(u)` for the PDF (job markings `ref` are not damage; said-but-not-photographed items are listed).
+  Editor: whole-video listen (`listen(v)`, auto once per video when the speech model is there; words in files `speech/<id>.json`, only
+  `v.moments` in the state), chips on `#tl-moments` (lanes; tap = jump, next Grab carries the caption via `momentNear`), finding presets
+  `#ed-presets` (photo mode: next drag/tap = circle in the status colour + linked numbered callout {el, cond, status, desc, of}),
+  side panel `#ed-side` (checklist / findings list with status and caption), `scriptSheet`. Evidence: `Bridge.hashFile(kind, target)`
+  (SHA-256, own `hasher` thread): `fingerprintVideos()` after rescan sets `v.sha256`; each grab sets `shot.rawSha`; `shot.log` records
+  grab, findings, captions, saves. PDF (`Pdfs`): "What was checked" table, coloured findings + legend, findings under each photo,
+  statement (`settings.statement` or default), "Original files" page with SHA-256. Clips drop audio unless `settings.clipSound`
+  (Florida all-party consent; `setRemoveAudio`).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
