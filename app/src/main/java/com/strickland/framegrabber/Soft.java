@@ -106,8 +106,16 @@ final class Soft {
         }
     }
 
-    private static String scale(int maxShort) {
-        return "scale=w='if(gt(iw,ih),-2,min(iw," + maxShort + "))':h='if(gt(iw,ih),min(ih," + maxShort + "),-2)':out_color_matrix=bt709:flags=fast_bilinear";
+    private static String scale(int maxShort) { return scale(maxShort, ""); }
+    private static String scale(int maxShort, String tune) {
+        return "scale=w='if(gt(iw,ih),-2,min(iw," + maxShort + "))':h='if(gt(iw,ih),min(ih," + maxShort + "),-2)':out_color_matrix=bt709:flags=" + (tune.contains("cb") ? "bilinear" : "fast_bilinear");
+    }
+
+    /** The picture chain: frame rate, then the 10-bit HDR picture to an 8-bit bt709 one at the wanted size.
+     *  Tuning words: "c8" = drop to 8-bit before the resize (same picture, checked: 56 dB apart), "cb" = the plain bilinear scaler.
+     *  Which is fastest differs by chip, so the speed test times them (on this tablet the first way ran at 3.5 frames a second). */
+    private static String chain(String tune, int maxShort, int fpsCap, String fmt) {
+        return (fpsCap > 0 && fpsCap < 60 ? "fps=" + fpsCap + "," : "") + (tune.contains("c8") ? "format=yuv420p," : "") + scale(maxShort, tune) + ",format=" + fmt;
     }
 
     /** True when the file has a video track players can find. */
@@ -146,24 +154,31 @@ final class Soft {
         return a;
     }
 
+    private static String convWords(String tune) {
+        boolean c8 = tune.contains("c8"), cb = tune.contains("cb");
+        return c8 && cb ? ", 8-bit first + plain scaler" : c8 ? ", 8-bit first" : cb ? ", plain scaler" : "";
+    }
     private static String words(String tune) {
         if (tune.isEmpty()) return "every frame, all cores";
-        return (tune.contains("skip") ? "every other frame" : "every frame") + (tune.contains("t4") ? ", 4 threads" : tune.contains("t6") ? ", 6 threads" : ", all cores");
+        return (tune.contains("skip") ? "every other frame" : "every frame") + (tune.contains("t4") ? ", 4 threads" : tune.contains("t6") ? ", 6 threads" : ", all cores") + convWords(tune);
     }
 
     /** One encode. enc: {encoder, pixel format, rate flag, rate}. */
     private static void encode(Context ctx, Uri uri, File out, Transcode.Progress p, int maxShort, int fpsCap, long progressMs, long ssMs, long lenMs, String[] enc, String tune) throws Exception {
+        encode(ctx, uri, out, p, maxShort, fpsCap, progressMs, ssMs, lenMs, enc, tune, 0);
+    }
+    private static void encode(Context ctx, Uri uri, File out, Transcode.Progress p, int maxShort, int fpsCap, long progressMs, long ssMs, long lenMs, String[] enc, String tune, long limitSec) throws Exception {
         out.delete();
         List<String> a = new ArrayList<>(Arrays.asList("-y", "-hide_banner"));
         a.addAll(pre(tune));
         if (lenMs > 0) a.addAll(Arrays.asList("-ss", secs(ssMs), "-t", secs(lenMs)));
         a.addAll(Arrays.asList("-i", input(ctx, uri), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-                "-vf", (fpsCap > 0 && fpsCap < 60 ? "fps=" + fpsCap + "," : "") + scale(maxShort) + ",format=" + enc[1],
+                "-vf", chain(tune, maxShort, fpsCap, enc[1]),
                 "-c:v", enc[0], enc[2], enc[3], "-g", "30",
                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
                 "-c:a", "aac", "-b:a", "128k", "-ac", "2",
                 "-movflags", "+faststart", "-max_muxing_queue_size", "4096", out.getAbsolutePath()));
-        exec(a, progressMs, p, 0);
+        exec(a, progressMs, p, limitSec);
         if (!playable(out)) throw new Exception("the file it wrote has no picture");
     }
 
@@ -202,13 +217,27 @@ final class Soft {
             } catch (Exception e) { rep.append("skip check failed · "); tSkip = -1; }
         }
         if (tAll > 0) rep.append(String.format(Locale.US, "decoding alone: %.1f s", tAll)).append(tSkip > 0 ? String.format(Locale.US, " (%.1f s every other frame)", tSkip) : "").append(" · ");
-        try {
-            List<String> a = new ArrayList<>(Arrays.asList("-hide_banner")); if (tSkip > 0) a.addAll(Arrays.asList("-skip_frame", "noref"));
-            a.addAll(sample(ctx, uri, ss, len)); a.addAll(Arrays.asList("-vf", vf, "-f", "null", "-"));
-            long t0 = System.currentTimeMillis(); exec(a, 0, null, 600);
-            rep.append(String.format(Locale.US, "decoding + resize: %.1f s · whole copy: ", (System.currentTimeMillis() - t0) / 1000.0));
-        } catch (Exception e) { rep.append("resize test failed · whole copy: "); }
-        if (vars.size() == 1) { vars.add("t6"); vars.add("t4"); }
+        // the picture conversion is where this tablet loses its time: time each way of doing it and keep the quickest
+        String conv = "";
+        double convT = Double.MAX_VALUE;
+        rep.append("decoding + picture conversion: ");
+        for (String c : new String[]{"", "c8", "cb", "c8 cb"}) {
+            try {
+                List<String> a = new ArrayList<>(Arrays.asList("-hide_banner")); if (tSkip > 0) a.addAll(Arrays.asList("-skip_frame", "noref"));
+                a.addAll(sample(ctx, uri, ss, len)); a.addAll(Arrays.asList("-vf", chain(c, maxShort, fpsCap, enc[1]), "-f", "null", "-"));
+                long t0 = System.currentTimeMillis();
+                exec(a, 0, null, convT == Double.MAX_VALUE ? 300 : (long) Math.min(300, convT * 1.3 + 15)); // a way already beaten is cut short
+                double t = (System.currentTimeMillis() - t0) / 1000.0;
+                rep.append(String.format(Locale.US, "%.1f s", t)).append(c.isEmpty() ? " as before" : convWords(c)).append(" · ");
+                if (t < convT * 0.9) { convT = t; conv = c; } // a new way has to be clearly faster to replace the proven one
+            } catch (Exception e) {
+                if (STOPPED.equals(e.getMessage())) return ""; // Stop was pressed: keep nothing, test again next time
+                rep.append(c.isEmpty() ? "as before" : convWords(c).substring(2)).append(": too slow or failed · ");
+            }
+        }
+        rep.append("whole copy: ");
+        if (!conv.isEmpty()) for (int k = 0; k < vars.size(); k++) vars.set(k, (vars.get(k) + " " + conv).trim());
+        if (vars.size() == 1) { vars.add(("t6 " + conv).trim()); vars.add(("t4 " + conv).trim()); }
         String best = "";
         double bestT = Double.MAX_VALUE;
         int i = 0;
@@ -216,7 +245,7 @@ final class Soft {
             if (p != null) p.pct(++i);
             try {
                 long t0 = System.currentTimeMillis();
-                encode(ctx, uri, tmp, null, maxShort, fpsCap, 0, ss, len, enc, v);
+                encode(ctx, uri, tmp, null, maxShort, fpsCap, 0, ss, len, enc, v, bestT == Double.MAX_VALUE ? 300 : (long) Math.min(300, bestT * 1.5 + 20));
                 double t = (System.currentTimeMillis() - t0) / 1000.0;
                 rep.append(words(v)).append(": ").append(String.format(Locale.US, "%.1f s", t)).append(" · ");
                 if (t < bestT * 0.97) { bestT = t; best = v; } // a later way has to be clearly faster to win
@@ -272,7 +301,7 @@ final class Soft {
         String tune = "", key = null; // "every other frame" only once a speed test has shown it works on this kind of video
         android.content.SharedPreferences sp = ctx.getSharedPreferences(PREFS, 0);
         // fg-30: the "every other frame" option was misnamed until now, so earlier speed tests never really tried it
-        if (sp.getInt("v", 0) < 2) sp.edit().clear().putInt("v", 2).apply();
+        if (sp.getInt("v", 0) < 3) sp.edit().clear().putInt("v", 3).apply(); // fg-35: test again, now with the picture conversion ways
         if (lenMs <= 0 && srcShort > 0) {
             key = kind(srcShort, srcFps, maxShort, fpsCap);
             String saved = sp.getString(key, null);

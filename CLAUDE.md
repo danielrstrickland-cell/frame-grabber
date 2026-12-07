@@ -46,6 +46,9 @@ Read this first and open only the files the task touches.
   fg-32: `bench()` also times the stages on its sample (decoding alone, decoding + resize, whole copy) and stores `key|pred`; two long copies
   in a row slower than 1.6x that clear the result so the next long video is tested again. `hw|fail` counts the tablet decoders failing on
   HDR: after two, `Clips.proxy` skips `Transcode` and never falls to Media3 for HDR (same decoders; it could hang at 99%).
+  fg-35: the stage timing showed the picture conversion (10-bit HDR to 8-bit bt709) is the bottleneck on this tablet (decoding 10 s, with
+  conversion 102 s for a 6 s sample; "Full" copies ran at 11-25x). `chain()` builds the filter; tuning words `c8` (format=yuv420p before the
+  scaler: same picture, 56 dB) and `cb` (bilinear instead of fast_bilinear) are timed by `bench()`, each test capped at 300 s.
   The fallback for playback copies (`Clips.proxy`), frame grabs (`Bridge.grab`), tag frames (`Media.frameAt`) and clip cuts (`Clips.export`).
 - `PrepService` — foreground service (specialUse) + wake lock so copies keep going with the screen off. Runs the "Prepare all
   videos" queue (`prepStart/prepStop/prepStatus`; probes each video, copies only HDR / Dolby Vision ones, stops under 1.5 GB free)
