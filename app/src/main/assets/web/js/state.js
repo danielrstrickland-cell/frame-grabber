@@ -207,10 +207,11 @@ export const FEATURES = [
   ['closeup', 'Unit close-up', 'Repairs and as-builts'], ['repairs', 'Repair tracking', 'Repairs and as-builts'],
   ['measure', 'Measure on photo', 'Repairs and as-builts'], ['asbuilt', 'As-built PDF', 'Repairs and as-builts'],
   ['quantities', 'Quantities sheet', 'Repairs and as-builts'], ['elevations', 'Elevation drawings', 'Repairs and as-builts'],
-  ['modelpdf', '3D view on unit reports', 'Reports and PDFs'], ['plan', "Today's plan", 'Job and report'],
+  ['modelpdf', '3D view on unit reports', 'Reports and PDFs'], ['sign', 'Signatures on the tablet (owner or building manager signs on a unit)', 'Reports and PDFs'], ['plan', "Today's plan", 'Job and report'],
   ['access', 'Unit access notes', 'Job and report'], ['sync', 'Field app sync', 'Drive and field app sync'], ['claude', 'Claude helper (photo notes, unit summaries, unit tags)', 'Drive and field app sync'],
 ];
-export const on = k => !(S.settings.features && S.settings.features[k] === false);
+const OFF_UNTIL_ON = ['sign']; // features that start switched off
+export const on = k => OFF_UNTIL_ON.includes(k) ? !!(S.settings.features && S.settings.features[k] === true) : !(S.settings.features && S.settings.features[k] === false);
 
 // ---------- dates ----------
 export const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
@@ -258,6 +259,25 @@ export function openingLines(u) {
     if (r && r.st === 'new') out.push(at + 'new unit installed' + md(r.in) + ', weather wall still up.');
     if (r && r.st === 'done') out.push(at + 'replaced' + md(r.in) + ', weather wall taken down' + md(r.down) + '.');
   });
+  return out;
+}
+
+// ---------- what was done on a day, in daily-log lines (short, past tense, no periods) ----------
+const dayOf = t => { const d = new Date(t); return isNaN(d) ? '' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const listUnits = a => [...new Set(a)].sort((x, y) => x - y).join(', ');
+export function dailyLines(day = today()) {
+  const out = [];
+  const shots = Object.values(S.shots).filter(s => s.unit && dayOf(s.created) === day);
+  if (shots.length) out.push(`Documented pre-existing conditions Unit${new Set(shots.map(s => s.unit)).size > 1 ? 's' : ''} ${listUnits(shots.map(s => s.unit))} (${shots.length} photo${shots.length > 1 ? 's' : ''})`);
+  const pdfs = Object.entries(S.units).filter(([, m]) => m.pdfAt && dayOf(m.pdfAt) === day).map(([u]) => u);
+  if (pdfs.length) out.push(`Unit report${pdfs.length > 1 ? 's' : ''} made ${listUnits(pdfs)}`);
+  const done = Object.entries(S.units).filter(([, m]) => m.done && m.doneAt && dayOf(m.doneAt) === day).map(([u]) => u);
+  if (done.length) out.push(`Pre-existing documentation finished Unit${done.length > 1 ? 's' : ''} ${listUnits(done)}`);
+  Object.values(S.repairs).filter(r => !r.deleted).forEach(r => {
+    let last = null; stagesList().forEach(([k, n]) => { if (r.st && r.st[k] && r.st[k].date === day) last = n; });
+    if (last && out.length < 40) out.push(`Repair ${r.num || ''}${r.sub || ''} Unit ${r.unit || '?'}${r.where || r.type ? ' ' + (r.where || r.type) : ''} ${last.toLowerCase() === 'marked' ? 'marked out' : 'marked ' + last}`.replace(/\s+/g, ' '));
+  });
+  Object.entries(S.units).forEach(([u, m]) => (m.sigs || []).filter(g => dayOf(g.at) === day).forEach(g => out.push(`Signature taken Unit ${u} (${g.who.toLowerCase()}, ${g.what.toLowerCase()})`)));
   return out;
 }
 

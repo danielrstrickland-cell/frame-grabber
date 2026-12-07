@@ -218,6 +218,8 @@ public final class Pdfs {
                 doc.finishPage(page);
             }
         }
+        JSONArray sigs = j.optJSONArray("signatures");
+        if (sigs != null && sigs.length() > 0) signatures(doc, filesDir, sigs, "Unit " + unit + " · Pre-existing conditions", ++pageNo);
         try (FileOutputStream fos = new FileOutputStream(out)) {
             doc.writeTo(fos);
         }
@@ -274,5 +276,35 @@ public final class Pdfs {
         }
         doc.close();
         return out;
+    }
+
+    /** A last page with the signatures taken on the tablet: [{file, line}]. */
+    private static void signatures(PdfDocument doc, File filesDir, JSONArray sigs, String title, int pageNo) {
+        PdfDocument.Page page = doc.startPage(new PdfDocument.PageInfo.Builder(W, H, pageNo).create());
+        Canvas c = page.getCanvas();
+        header(c, title, pageNo);
+        Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG); ink.setTextSize(11); ink.setColor(0xff222222);
+        Paint head = new Paint(Paint.ANTI_ALIAS_FLAG); head.setTextSize(15); head.setFakeBoldText(true); head.setColor(0xff111111);
+        Paint rule = new Paint(); rule.setColor(0xff999999); rule.setStrokeWidth(0.8f);
+        float y = M + 44;
+        c.drawText("Signatures", M, y, head);
+        y += 18;
+        for (int i = 0; i < sigs.length() && y < H - M - 110; i++) {
+            JSONObject g = sigs.optJSONObject(i);
+            if (g == null) continue;
+            File f = new File(filesDir, g.optString("file"));
+            Bitmap b = f.isFile() ? load(f, 900) : null;
+            float h = 80;
+            if (b != null) {
+                float s = Math.min(260f / b.getWidth(), h / b.getHeight());
+                c.drawBitmap(b, new Rect(0, 0, b.getWidth(), b.getHeight()), new RectF(M, y, M + b.getWidth() * s, y + b.getHeight() * s), new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+            }
+            y += h + 4;
+            c.drawLine(M, y, M + 300, y, rule);
+            y += 14;
+            c.drawText(g.optString("line"), M, y, ink);
+            y += 30;
+        }
+        doc.finishPage(page);
     }
 }

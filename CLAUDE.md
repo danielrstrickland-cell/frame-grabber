@@ -125,6 +125,10 @@ Read this first and open only the files the task touches.
   normal shot with the note). Before and after on a repair (`compare`, `pairOf`, `pickBefore` in repairs.js; `r.cmp` = chosen photos).
   What's left (`leftSheet`, button `b-left`: video / photos / report made / saved, per unit). Stage legend with counts that filters the
   model (`setStageFilter`) and a Play button on the replay; repairs follow the replay date (`stageAt` in building.js).
+- fg-37: signatures (feature `sign`, off until switched on: `OFF_UNTIL_ON` in state.js; `signSheet` saves a JPEG with `N.saveImage`,
+  `S.units[u].sigs` [{what, who, name, at, rel}], printed by `Pdfs.signatures` as a last page from `data.signatures`); search
+  (`searchSheet`, button `top-search`: photos, repairs, units, videos); daily log (`dailyLines()` in state.js, `dailySoon()` in sync.js
+  writes "Frame Grabber daily.json" to Drive `App sync` when the day's lines change).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
@@ -141,6 +145,8 @@ Read this first and open only the files the task touches.
   [{unit, area, drop (field id), door, shut, scr, rep}]; the tablet shows them on the unit card, the model and the unit PDF (`openingLines`).
 - v82: the helper also answers kind `pass` (first pass: numbered frames in, `{picks:[{i, note, type}]}` out; it waits until every
   picture of a request has uploaded so the numbering matches).
+- v83: `pullDaily` reads "Frame Grabber daily.json" during sync; the Daily Log shows a "From the tablet" card for that date
+  (`tabDailyCard`); Add appends the lines to the rough notes (`l.rough`), nothing is added without a tap.
 - "Claude helper for the tablet" (same card): every 90 s while open with sync on, answers FG requests with `sample.json`.
 - v79: `SITE_LOOK` (what the building, shutters, spray marks, shoring and rigging look like, learned from the job photos) goes into photo
   sorting (`aiContext`) and the helper's note/summary prompts; the tag prompt knows blue marks "D6 / 4 / A" = drop, floor, balcony letter

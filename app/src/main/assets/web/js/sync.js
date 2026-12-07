@@ -1,7 +1,7 @@
 // Field app sync. The field app writes "La Palma sync <time>.json" into an "App sync" folder in the
 // Drive folder this app uploads to; or its "La Palma backup <date>.json" sits in a tablet folder.
 // This app reads the newest one, and (when switched on) writes "Frame Grabber repairs.json" back.
-import { S, save, on, queueDrive, stagesList, unitPad } from './state.js';
+import { S, save, on, queueDrive, stagesList, unitPad, dailyLines, today } from './state.js';
 import { N } from './native.js';
 
 export const SYNC_FOLDER = 'App sync';
@@ -109,6 +109,22 @@ export function exportPayload() {
   return { app: 'Frame Grabber', exported: new Date().toISOString(), stages: stagesList().map(s => s[1]), repairs: out };
 }
 
+let dailyTimer = null, dailySent = '';
+/** Today's activity for the field app's Daily Log: written to Drive when it changes (field app sync on, Drive folder picked). */
+export function dailySoon() {
+  if (!on('sync') || !S.settings.drive.root) return;
+  clearTimeout(dailyTimer);
+  dailyTimer = setTimeout(async () => {
+    try {
+      const lines = dailyLines(), body = JSON.stringify({ app: 'Frame Grabber', date: today(), lines, at: new Date().toISOString() });
+      const key = today() + '|' + lines.join('|');
+      if (!lines.length || key === dailySent || key === S.settings.sync.dailySent) return;
+      const rel = await N.writeText('sync/Frame Grabber daily.json', body);
+      await queueDrive(rel, 'Frame Grabber daily.json', 'text/plain', [SYNC_FOLDER]);
+      dailySent = S.settings.sync.dailySent = key; save();
+    } catch (e) { console.warn('daily push', e); }
+  }, 15000);
+}
 let pushTimer = null;
 /** Queues the repairs file for Drive (a few seconds after the last change). */
 export function pushSoon() {

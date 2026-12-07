@@ -1,4 +1,4 @@
-import { findDuplicates, logEvent, codeOf, openingLines, stageIdx, unitNum } from './state.js';
+import { findDuplicates, logEvent, codeOf, openingLines, stageIdx, unitNum, dailyLines } from './state.js';
 import { ask, collect, pending as aiPending, ready as aiReady } from './claude.js';
 import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
   FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
@@ -6,7 +6,7 @@ import { newRepair, editRepair, repairRows } from './repairs.js';
 import { SURFACES } from './unitview.js';
 import { asBuilt, quantities, elevations } from './outputs.js';
 import * as planMod from './plan.js';
-import { pull, pushSoon } from './sync.js';
+import { pull, pushSoon, dailySoon } from './sync.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
 
@@ -29,7 +29,7 @@ const ui = {
     if (v === 'settings') renderSettings();
     try { setTimeout(() => editor.placeNative(), 0); } catch (e) {}
   },
-  changed() { stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
+  changed() { dailySoon(); stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
   pickUnit, confirm: confirmBox,
   modal: (h, f) => modal(h, f), closeModal: () => closeModal(),
 };
@@ -363,6 +363,7 @@ function renderUnitCard() {
     ${meta.doneNote ? `<div class="small muted">${esc(meta.doneNote)}</div>` : ''}
     <div class="stats"><div><b>${vids.length}</b>videos</div><div><b>${shots.length}</b>photos</div><div><b>${clips}</b>clips</div><div><b>${on('repairs') ? reps.length : calls}</b>${on('repairs') ? 'repairs' : 'callouts'}</div></div>
     ${on('access') && (acc.key || acc.pets || acc.call || acc.away || acc.note) ? `<div class="bcard"><h4>Access</h4>${[acc.key ? 'Key: ' + esc(acc.key) : '', acc.pets ? 'Pets' : '', acc.call ? 'Call first' : '', acc.away ? 'Resident away' : '', esc(acc.note || '')].filter(Boolean).join(' · ')}</div>` : ''}
+    ${on('sign') && (meta.sigs || []).length ? `<div class="bcard"><h4>Signatures</h4>${meta.sigs.map((g, i) => `<div class="sigrow"><img src="${esc(fileUrl(g.rel))}" alt=""><div class="small"><b>${esc(g.name || g.who)}</b> · ${esc(g.who)}<br>${esc(g.what)} · ${esc(fmtDate(g.at))}</div><button class="chip danger" data-delsig="${i}">Remove</button></div>`).join('')}</div>` : ''}
     ${openingLines(u).length ? `<div class="bcard"><h4>Shutters, screens, doors · from the field app</h4>${openingLines(u).map(l => `<div class="small">${esc(l)}</div>`).join('')}</div>` : ''}
     ${on('claude') && meta.aiSummary ? `<div class="bcard"><h4>✦ Claude's summary · goes in the next PDF</h4><div class="small">${esc(meta.aiSummary)}</div></div>` : ''}
     ${on('claude') && aiPending().some(([, p]) => p.kind === 'summary' && p.ref === u) ? '<div class="small muted">✦ Waiting for Claude (field app)…</div>' : ''}
@@ -374,6 +375,7 @@ function renderUnitCard() {
       <button data-a="videos">${vids.length ? 'Open its videos' : 'Find its videos'}</button>
       ${on('claude') && vids.length ? `<button data-a="pass">✦ First pass${passNew(u) ? ' · ' + passNew(u) + ' to review' : ''}</button>` : ''}
       <button data-a="pdf">Make PDF report</button>
+      ${on('sign') ? '<button data-a="sign">Get a signature</button>' : ''}
       ${meta.pdf ? `<button data-a="openpdf">Open last PDF</button>` : ''}
       ${on('asbuilt') && reps.length ? '<button data-a="asbuilt">As-built for this unit</button>' : ''}
       ${vids.length ? `<button data-a="zip">${meta.zippedAt ? 'Zip originals again' : 'Zip original videos'}</button>` : ''}
@@ -391,7 +393,10 @@ $('b-unit').addEventListener('click', async e => {
   if (t) { const s = S.shots[t.dataset.shot]; if (s) editor.openPhoto(s); return; }
   const rr = e.target.closest('[data-repair]');
   if (rr) { editRepair(ui, rr.dataset.repair); return; }
+  const ds = e.target.closest('[data-delsig]');
+  if (ds && selUnit) { const m = unitMeta(selUnit), g = (m.sigs || [])[+ds.dataset.delsig]; if (g) confirmBox('Remove this signature?', (g.name || g.who) + ' · ' + g.what + '. It also comes off the next unit report.', 'Remove', () => { m.sigs.splice(+ds.dataset.delsig, 1); save(); renderUnitCard(); }); return; }
   const b = e.target.closest('[data-a]'); if (!b || !selUnit) return;
+  if (b.dataset.a === 'sign') { signSheet(selUnit); return; }
   if (b.dataset.a === 'pass') { const ps = (S.passes || {})[selUnit]; if (ps && (ps.busy || ps.picks.length || ps.asked > ps.answered)) passSheet(selUnit); else firstPass(selUnit); return; }
   const u = selUnit, a = b.dataset.a;
   if (a === 'close') openCloseup(u, selDrop);
@@ -481,6 +486,7 @@ async function makePdf(u, btn) {
     }
     if (on('claude') && S.units[u] && S.units[u].aiSummary) data.summary = S.units[u].aiSummary;
     if (openingLines(u).length) data.openings = openingLines(u);
+    if (on('sign') && (unitMeta(u).sigs || []).length) data.signatures = unitMeta(u).sigs.map(g => ({ file: g.rel, line: `${g.name || g.who} · ${g.who} · ${g.what} · ${fmtDate(g.at)}` }));
     const rel = await N.unitPdf(data);
     const m = unitMeta(u);
     m.pdf = rel; m.pdfAt = Date.now(); m.pdfExported = false;
@@ -1254,6 +1260,75 @@ async function firstPassAll() {
   for (const u of todo) { if (!passAll) break; await firstPass(u, true); if (view === 'settings') renderSettings(); }
   passAll = false; if (view === 'settings') renderSettings();
 }
+
+// ---------- signature on the tablet ----------
+function signSheet(u) {
+  const WHAT = ['Pre-existing report', 'Shutter removal', 'Screen removal'], WHO = ['Owner', 'Building manager', 'Other'];
+  let what = WHAT[0], who = WHO[0], inked = false;
+  const chips = (list, cur, key) => list.map(x => `<button class="chip${x === cur ? ' on' : ''}" data-${key}="${esc(x)}">${esc(x)}</button>`).join('');
+  modal(`<h3>Signature · Unit ${esc(u)}</h3>
+    <div class="small muted">Signing for</div><div class="row wrap sgc" id="sg-what">${chips(WHAT, what, 'what')}</div>
+    <div class="small muted">Who is signing</div><div class="row wrap sgc" id="sg-who">${chips(WHO, who, 'who')}</div>
+    <div class="field"><label>Printed name</label><input id="sg-name" type="text" autocomplete="off"></div>
+    <canvas id="sg-pad" width="900" height="300"></canvas>
+    <p class="small muted">Sign in the box with a finger or the pen · ${esc(fmtDate(Date.now()))}</p>
+    <div class="bar"><button data-clear>Clear</button><span class="grow"></span><button data-x>Cancel</button><button class="go" data-ok>Save signature</button></div>`, async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.what) { what = b.dataset.what; $('sg-what').innerHTML = chips(WHAT, what, 'what'); return; }
+    if (b.dataset.who) { who = b.dataset.who; $('sg-who').innerHTML = chips(WHO, who, 'who'); return; }
+    if ('clear' in b.dataset) { g.fillStyle = '#fff'; g.fillRect(0, 0, pad.width, pad.height); inked = false; return; }
+    if ('x' in b.dataset) { closeModal(); return; }
+    if ('ok' in b.dataset) {
+      if (!inked) { ui.toast('Nothing signed yet'); return; }
+      const name = $('sg-name').value.trim();
+      if (!name) { ui.toast('Type the printed name first'); $('sg-name').focus(); return; }
+      try {
+        const id = uid('g'), rel = await N.saveImage('sign/' + u + '_' + id + '.jpg', pad.toDataURL('image/jpeg', .9).split(',')[1]);
+        const m = unitMeta(u); (m.sigs = m.sigs || []).push({ id, what, who, name, at: Date.now(), rel: typeof rel === 'string' ? rel : 'sign/' + u + '_' + id + '.jpg' });
+        save(); closeModal(); ui.changed(); renderUnitCard(); ui.toast('Signature saved. It prints on the next unit report');
+      } catch (x) { ui.toast('Could not save it: ' + x.message); }
+    }
+  });
+  const pad = $('sg-pad'), g = pad.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, pad.width, pad.height); g.strokeStyle = '#111'; g.lineWidth = 4; g.lineCap = g.lineJoin = 'round';
+  const at = ev => { const r = pad.getBoundingClientRect(); return [(ev.clientX - r.left) * pad.width / r.width, (ev.clientY - r.top) * pad.height / r.height]; };
+  let down = false;
+  pad.addEventListener('pointerdown', ev => { ev.preventDefault(); down = true; try { pad.setPointerCapture(ev.pointerId); } catch (x) {} const [x, y] = at(ev); g.beginPath(); g.moveTo(x, y); });
+  pad.addEventListener('pointermove', ev => { if (!down) return; const [x, y] = at(ev); g.lineTo(x, y); g.stroke(); inked = true; });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(n => pad.addEventListener(n, () => { down = false; }));
+}
+
+// ---------- search: photo notes, repairs, unit summaries, videos, shutter records ----------
+function searchSheet() {
+  const hit = (text, words) => { const t = String(text || '').toLowerCase(); return words.every(w => t.includes(w)); };
+  const mark = (text, words) => { let h = esc(String(text || '')); words.forEach(w => { if (w.length > 1) h = h.replace(new RegExp('(' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'), '<mark>$1</mark>'); }); return h; };
+  const run = q => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean); if (!words.length) return '<p class="hint">Type a word or two: a unit, a kind of damage, a place.</p>';
+    const G = [];
+    const shots = Object.values(S.shots).filter(s => hit([s.note, s.unit, 'unit ' + s.unit, s.ai && s.ai.typeName].join(' '), words));
+    if (shots.length) G.push(['Photos', shots.length, shots.slice(0, 30).map(s => `<button class="srow" data-sr="shot:${esc(s.id)}">${s.raw ? `<img src="${esc(fileUrl(s.final || s.raw))}" alt="">` : '<span class="sic">▣</span>'}<span><b>Unit ${esc(s.unit)}</b> · ${mark(s.note || 'No note yet', words)}</span></button>`)]);
+    const reps = Object.values(S.repairs).filter(r => !r.deleted && hit([r.num, r.unit, 'unit ' + r.unit, 'drop ' + r.drop, r.where, r.type, r.notes, (codeOf(r.item) || {}).name, r.pos && r.pos.s].join(' '), words));
+    if (reps.length) G.push(['Repairs', reps.length, reps.slice(0, 30).map(r => `<button class="srow" data-sr="rep:${esc(r.id)}"><span class="sic">${esc(String(r.num || '?'))}</span><span><b>Unit ${esc(r.unit || '?')} · Drop ${esc(r.drop || '?')}</b> · ${mark([r.where || r.type, (codeOf(r.item) || {}).name, r.notes].filter(Boolean).join(' · ') || 'Repair', words)}</span></button>`)]);
+    const units = knownUnits().map(k => k.unit).filter(u => { const m = S.units[u] || {}; return hit([u, 'unit ' + u, m.aiSummary, m.access, m.notes, ...openingLines(u)].join(' '), words); });
+    if (units.length) G.push(['Units', units.length, units.slice(0, 20).map(u => { const m = S.units[u] || {}, t = [m.aiSummary, ...openingLines(u)].filter(x => x && hit(x, words))[0] || `Stack ${stackOf(u)} · Floor ${floorOf(u)}`; return `<button class="srow" data-sr="unit:${esc(u)}"><span class="sic">${esc(u)}</span><span>${mark(t.slice(0, 160), words)}</span></button>`; })]);
+    const vids = Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && hit([v.name, v.unit, 'unit ' + v.unit].join(' '), words));
+    if (vids.length) G.push(['Videos', vids.length, vids.slice(0, 20).map(v => `<button class="srow" data-sr="vid:${esc(v.id)}"><span class="sic">▶</span><span><b>${mark(v.name, words)}</b>${v.unit ? ' · Unit ' + esc(v.unit) : ''} · ${fmtClock((v.duration || 0) / 1000)}</span></button>`)]);
+    return G.length ? G.map(([n, c, rows]) => `<div class="sgh">${n} · ${c}</div>${rows.join('')}`).join('') : '<p class="hint">Nothing matches that.</p>';
+  };
+  modal(`<div class="field"><input id="sr-q" type="search" placeholder="Search photos, repairs, units, videos" autocomplete="off"></div><div id="sr-out" class="srout">${run('')}</div>
+    <div class="bar"><span class="grow"></span><button data-x>Close</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) { closeModal(); return; }
+    if (!b.dataset.sr) return;
+    const [k, id] = b.dataset.sr.split(':'); closeModal();
+    if (k === 'shot' && S.shots[id]) editor.openPhoto(S.shots[id]);
+    if (k === 'rep') editRepair(ui, id);
+    if (k === 'vid' && S.videos[id]) editor.openVideo(S.videos[id]);
+    if (k === 'unit') { ui.showView('building'); selUnit = id; selDrop = null; if (building) { building.select(id); building.flyToUnit(id); } renderUnitCard(); }
+  });
+  const q = $('sr-q'); q.addEventListener('input', () => { $('sr-out').innerHTML = run(q.value); }); setTimeout(() => q.focus(), 50);
+}
+$('top-search').addEventListener('click', searchSheet);
 
 // ---------- What's left: every unit, and which of its four steps are done ----------
 const STACKS_ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17];
