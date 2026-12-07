@@ -297,9 +297,9 @@ public final class Pdfs {
                     if (!noteIsFinding) ty += text(c, note, ink, M, ty, W - 2 * M) + 3;
                     float limit = top + slotH - 4;
                     if (fs != null) for (int q = 0; q < fs.length() && ty < limit - 10; q++) {
-                        JSONObject f = fs.getJSONObject(q);
-                        badge(c, M + 7, ty + 6, f.optInt("n"), f.optString("color"));
-                        ty += Math.max(14, text(c, f.optString("text"), ink, M + 20, ty, W - 2 * M - 20)) + 2;
+                        JSONObject fo = fs.getJSONObject(q);
+                        badge(c, M + 7, ty + 6, fo.optInt("n"), fo.optString("color"));
+                        ty += Math.max(14, text(c, fo.optString("text"), ink, M + 20, ty, W - 2 * M - 20)) + 2;
                     }
                 }
                 doc.finishPage(page);
