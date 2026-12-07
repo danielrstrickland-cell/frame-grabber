@@ -62,26 +62,146 @@ public class Bridge {
     }
 
     // ---------- state ----------
+    /** The saved state; falls back to the copy before it when the newest is missing or cut short (a crash mid-write). */
     @JavascriptInterface public String loadState() {
-        File f = new File(files(), "state.json");
-        if (!f.isFile()) return "";
-        try (FileInputStream in = new FileInputStream(f)) {
-            return new String(LocalServer.readAll(in), StandardCharsets.UTF_8);
-        } catch (Exception e) { return ""; }
+        for (String name : new String[]{"state.json", "state.prev.json"}) {
+            File f = new File(files(), name);
+            if (!f.isFile() || f.length() < 2) continue;
+            try (FileInputStream in = new FileInputStream(f)) {
+                String j = new String(LocalServer.readAll(in), StandardCharsets.UTF_8);
+                new JSONObject(j); // must be whole
+                if (!name.equals("state.json")) logNative("state.json was unreadable; opened the copy before it");
+                return j;
+            } catch (Exception ignored) {}
+        }
+        return "";
     }
 
+    // saves go through one thread, newest only: two saves can never land out of order, and a burst writes once
+    private final ExecutorService saver = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicReference<String> nextSave = new java.util.concurrent.atomic.AtomicReference<>();
+
     @JavascriptInterface public void saveState(String json) {
-        io.execute(() -> {
-            synchronized (this) {
-                try {
-                    File tmp = new File(files(), "state.json.tmp");
-                    try (FileOutputStream fos = new FileOutputStream(tmp)) { fos.write(json.getBytes(StandardCharsets.UTF_8)); }
-                    File dst = new File(files(), "state.json");
-                    File bak = new File(files(), "state.prev.json");
-                    if (dst.isFile()) { bak.delete(); dst.renameTo(bak); }
-                    tmp.renameTo(dst);
-                } catch (Exception ignored) {}
+        if (json == null || json.length() < 2) return;
+        if (nextSave.getAndSet(json) != null) return; // a write is already queued: it will take this newer one
+        saver.execute(() -> {
+            String j = nextSave.getAndSet(null);
+            if (j == null) return;
+            try {
+                File tmp = new File(files(), "state.json.tmp"), dst = new File(files(), "state.json"), bak = new File(files(), "state.prev.json");
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(j.getBytes(StandardCharsets.UTF_8));
+                    fos.getFD().sync(); // on the disk before it replaces anything
+                }
+                if (dst.isFile() && dst.length() > 1) { bak.delete(); dst.renameTo(bak); }
+                if (!tmp.renameTo(dst)) logNative("could not put the saved state in place");
+                dailyCopy(dst);
+            } catch (Exception e) { logNative("save failed: " + e.getMessage()); }
+        });
+    }
+
+    /** One copy of the state per day in states/, the newest 7 kept: a bad day can be undone from the day before. */
+    private void dailyCopy(File dst) {
+        try {
+            File dir = new File(files(), "states");
+            dir.mkdirs();
+            String day = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date());
+            File f = new File(dir, "state-" + day + ".json");
+            if (f.isFile()) return;
+            try (FileInputStream in = new FileInputStream(dst); FileOutputStream out = new FileOutputStream(f)) { copy(in, out); out.getFD().sync(); }
+            File[] all = dir.listFiles((d, n) -> n.startsWith("state-") && n.endsWith(".json"));
+            if (all != null && all.length > 7) {
+                java.util.Arrays.sort(all, (x, y) -> x.getName().compareTo(y.getName()));
+                for (int i = 0; i < all.length - 7; i++) all[i].delete();
             }
+        } catch (Exception e) { logNative("daily copy of the state failed: " + e.getMessage()); }
+    }
+
+    /** Things the Java side wants in the troubleshooting log; the page collects them with takeNativeLog(). */
+    private static final java.util.List<String> nativeLog = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+    static void logNative(String t) { if (nativeLog.size() < 50) nativeLog.add(t); }
+    @JavascriptInterface public String takeNativeLog() {
+        JSONArray a = new JSONArray();
+        synchronized (nativeLog) { for (String t : nativeLog) a.put(t); nativeLog.clear(); }
+        File crash = new File(files(), "crash.txt");
+        if (crash.isFile()) {
+            try (FileInputStream in = new FileInputStream(crash)) { a.put("the app closed with an error last time: " + new String(LocalServer.readAll(in), StandardCharsets.UTF_8)); } catch (Exception ignored) {}
+            crash.delete();
+        }
+        String exit = MainActivity.lastExit(act);
+        if (exit != null) a.put(exit);
+        return a.toString();
+    }
+
+    // ---------- updates from GitHub Releases ----------
+    static final String REPO = "danielrstrickland-cell/frame-grabber";
+
+    /** The newest release: {have, latest, tag, url, size, notes}. */
+    @JavascriptInterface public void checkUpdate(String cb) {
+        bg(io, cb, () -> {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL("https://api.github.com/repos/" + REPO + "/releases/latest").openConnection();
+            c.setConnectTimeout(15000); c.setReadTimeout(20000);
+            c.setRequestProperty("Accept", "application/vnd.github+json");
+            int code = c.getResponseCode();
+            if (code != 200) throw new Exception(code == 403 || code == 429 ? "GitHub says to try again later" : "GitHub answered " + code);
+            JSONObject r;
+            try (java.io.InputStream in = c.getInputStream()) { r = new JSONObject(new String(LocalServer.readAll(in), StandardCharsets.UTF_8)); }
+            String tag = r.optString("tag_name");
+            int latest = 0;
+            try { latest = Integer.parseInt(tag.replaceAll("\\D", "")); } catch (Exception ignored) {}
+            JSONObject o = new JSONObject().put("have", BuildConfigHolder.versionCode(act)).put("latest", latest).put("tag", tag)
+                    .put("notes", r.optString("name")).put("at", r.optString("published_at"));
+            JSONArray as = r.optJSONArray("assets");
+            if (as != null) for (int i = 0; i < as.length(); i++) {
+                JSONObject a = as.getJSONObject(i);
+                if (a.optString("name").endsWith(".apk")) { o.put("url", a.optString("browser_download_url")); o.put("size", a.optLong("size")); }
+            }
+            return o;
+        });
+    }
+
+    /** Downloads the newest build and opens Android's installer for it (Android asks to confirm; the app's data stays). */
+    @JavascriptInterface public void getUpdate(String cb, String url) {
+        bg(io, cb, () -> {
+            if (url == null || !url.startsWith("https://github.com/" + REPO + "/releases/download/")) throw new Exception("not this app's download");
+            if (android.os.Build.VERSION.SDK_INT >= 26 && !act.getPackageManager().canRequestPackageInstalls()) {
+                act.runOnUiThread(() -> {
+                    try { act.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + act.getPackageName()))); } catch (Exception ignored) {}
+                });
+                throw new Exception("Turn on \"Allow from this source\" for Frame Grabber, then tap Update again");
+            }
+            File dir = new File(files(), "update");
+            dir.mkdirs();
+            File part = new File(dir, "frame-grabber.part"), apk = new File(dir, "frame-grabber.apk");
+            part.delete();
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            c.setInstanceFollowRedirects(true);
+            c.setConnectTimeout(20000); c.setReadTimeout(60000);
+            int code = c.getResponseCode();
+            if (code != 200) throw new Exception("download answered " + code);
+            long total = c.getContentLengthLong(), got = 0;
+            int lastPct = -1;
+            try (java.io.InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(part)) {
+                byte[] b = new byte[1 << 16];
+                int n;
+                while ((n = in.read(b)) > 0) {
+                    out.write(b, 0, n);
+                    got += n;
+                    int pct = total > 0 ? (int) (got * 100 / total) : 0;
+                    if (pct != lastPct) { lastPct = pct; act.event("update", "{\"pct\":" + pct + "}"); }
+                }
+                out.getFD().sync();
+            }
+            if (total > 0 && got != total) throw new Exception("the download stopped early");
+            apk.delete();
+            if (!part.renameTo(apk)) throw new Exception("could not keep the download");
+            Uri u = FileShare.uriFor(act, apk);
+            act.runOnUiThread(() -> {
+                Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(u, "application/vnd.android.package-archive")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { act.startActivity(i); } catch (Exception e) { act.event("update", "{\"err\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}"); }
+            });
+            return new JSONObject().put("mb", got >> 20);
         });
     }
 
@@ -811,9 +931,14 @@ public class Bridge {
             try { return a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName; }
             catch (Exception e) { return "?"; }
         }
+        static long versionCode(MainActivity a) {
+            try { return a.getPackageManager().getPackageInfo(a.getPackageName(), 0).getLongVersionCode(); }
+            catch (Exception e) { return 0; }
+        }
     }
 
     void shutdown() {
+        saver.shutdown(); // lets a queued save finish
         io.shutdownNow();
         scan.shutdownNow();
     }

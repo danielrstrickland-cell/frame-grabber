@@ -60,6 +60,10 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const canvasEl = document.createElement('canvas');
   host.appendChild(canvasEl);
   const renderer = new THREE.WebGLRenderer({ canvas: canvasEl, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  // Android can take the graphics chip back (memory, another app): wait for it and draw again instead of staying black
+  let glLost = false;
+  canvasEl.addEventListener('webglcontextlost', e => { e.preventDefault(); glLost = true; import('./state.js').then(m => m.logEvent('model', 'the 3D view lost the graphics chip; waiting for it back')); });
+  canvasEl.addEventListener('webglcontextrestored', () => { glLost = false; import('./state.js').then(m => m.logEvent('model', 'the 3D view got the graphics chip back')); try { rebuild(); } catch (x) { /* rebuilt on the next change */ } poke(); });
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -932,7 +936,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   function loop() {
     if (!running) return;
     requestAnimationFrame(loop);
-    if (!host.offsetParent || benching) return;
+    if (!host.offsetParent || benching || glLost) return;
     const now = performance.now(), dt = now - lastT; lastT = now;
     const idle = now - lastPoke > 4000;
     // idle and nothing moving: a few frames a second is plenty

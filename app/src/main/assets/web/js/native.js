@@ -93,6 +93,9 @@ export const N = {
   delProxies: ids => call('delProxies', JSON.stringify(ids)),
   tuneReset: () => call('tuneReset'),
   tabletTest: (part, arg) => call('tabletTest', part, JSON.stringify(arg || {})),
+  checkUpdate: () => call('checkUpdate'),
+  getUpdate: url => call('getUpdate', url),
+  takeNativeLog: () => { try { return JSON.parse(hasNative ? window.Native.takeNativeLog() : '[]'); } catch (e) { return []; } },
   notifSettings: () => { if (hasNative) window.Native.notifSettings(); },
   driveTake: (email, root, folders, prefix) => call('driveTake', email || '', root, JSON.stringify(folders), prefix),
   driveTrash: (email, root, folders, prefix) => call('driveTrash', email || '', root, JSON.stringify(folders), prefix),
@@ -172,6 +175,8 @@ const mock = {
   prepStop(id) { mockPrep.running = false; mockPrep.note = 'Stopped'; done(id, JSON.parse(JSON.stringify(mockPrep))); },
   prepStatus(id) { done(id, JSON.parse(JSON.stringify(mockPrep))); },
   tuneReset(id) { mockPrep.learned = {}; done(id, JSON.parse(JSON.stringify(mockPrep))); },
+  checkUpdate(id) { done(id, { have: 38, latest: 39, tag: 'fg-39', url: 'https://github.com/danielrstrickland-cell/frame-grabber/releases/download/fg-39/frame-grabber.apk', size: 73e6, at: new Date().toISOString() }, 300); },
+  getUpdate(id) { [20, 60, 100].forEach((p, i) => setTimeout(() => window.__nativeEvent('update', { pct: p }), 200 * (i + 1))); done(id, { mb: 70 }, 900); },
   tabletTest(id, part) {
     const run = (name, s) => ({ name, s, frames: 120 });
     const r = {

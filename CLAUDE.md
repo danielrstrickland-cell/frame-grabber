@@ -34,9 +34,9 @@ Read this first and open only the files the task touches.
 - `Transcode` — own MediaExtractor → MediaCodec decoder → OpenGL → H.264 encoder → MediaMuxer
   (AAC copied). Tries each decoder; one that fails or returns no frames hands over to the next. `stripDv()` removes
   Dolby Vision NAL units (62/63) from start-code samples.
-- `Soft` — FFmpeg inside the app (since fg-26 `com.antonkarpenko:ffmpeg-kit-full:2.3.0`, package `com.antonkarpenko.ffmpegkit`, FFmpeg 8.1.3,
-  LGPL, arm64 only; before that `com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1` = FFmpeg 6.0, package `com.arthenica.ffmpegkit`. The two can't
-  be in one APK: same .so names). Speed test: `bench()` times a few decoder settings on 6 s of the first long video of each kind
+- `Soft` — FFmpeg inside the app. SHIPPED: `com.moizhassan.ffmpeg:ffmpeg-kit-16kb:6.1.1` = FFmpeg 6.0, package `com.arthenica.ffmpegkit`
+  (`ENGINE="ff6.0"`; see app/build.gradle). `com.antonkarpenko:ffmpeg-kit-full:2.3.0` (FFmpeg 8.1.3, package `com.antonkarpenko.ffmpegkit`, LGPL,
+  arm64 only, lists zimg) was built once as fg-26 but is NOT proven on the tablet. The two can't be in one APK: same .so names). Speed test: `bench()` times a few decoder settings on 6 s of the first long video of each kind
   (`kind()`: engine, 4K/1080p, 60/30 fps, target) and keeps the fastest in SharedPreferences "tune"; whole-copy speeds are recorded too
   (`learned()`, shown in Settings, logged as kind `speed`). Baseline on FFmpeg 6.0: a 1080p60 video copied at 3.4x its length (every frame).
   `copy()` (software decode → h264_mediacodec, then libopenh264, then mpeg4), `frame()` (one JPEG, exact or key frame).
@@ -138,6 +138,13 @@ Read this first and open only the files the task touches.
   pipe to the app (sizes the route where the graphics chip converts), and H.264 and 8-bit HEVC test copies played back on the tablet's
   decoders. Result: `S.tabletTest` (so it is in the Drive backup) and Drive `App sync/Frame Grabber tablet test.json`; `summary(R)` = plain lines.
   Research behind the next builds: `reports/Frame Grabber quality and backend.md` in the dev workspace (not in the repo).
+- fg-39 safety net: saves go through one thread, newest only, fsync, then `state.json` -> `state.prev.json`; `loadState` falls back to the
+  previous copy; one copy a day in `states/` (7 kept). `MainActivity`: `onRenderProcessGone` recreates the screen, `CrashNote` writes
+  `crash.txt`, `lastExit()` reads ApplicationExitInfo; the page logs these through `N.takeNativeLog()` (kind `app`) at start and resume.
+  `UploadService.onTimeout` stops cleanly at Android 15's 6-hour dataSync limit (queue resumes next start). building.js waits out
+  `webglcontextlost`. Drive sign-in lapse: the top pill reads "Sign in to Drive again" (uploads, sync or Claude requests) and signs in on tap.
+  Updates: `Bridge.checkUpdate` (GitHub Releases API, at start every 6 h + Settings > About) and `getUpdate(url)` (download to
+  files/update, open Android's installer via FileShare; needs "install unknown apps" for Frame Grabber; REQUEST_INSTALL_PACKAGES).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

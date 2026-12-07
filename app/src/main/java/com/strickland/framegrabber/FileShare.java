@@ -55,6 +55,7 @@ public class FileShare extends ContentProvider {
         if (p.endsWith(".pdf")) return "application/pdf";
         if (p.endsWith(".jpg")) return "image/jpeg";
         if (p.endsWith(".mp4")) return "video/mp4";
+        if (p.endsWith(".apk")) return "application/vnd.android.package-archive";
         return "application/octet-stream";
     }
 

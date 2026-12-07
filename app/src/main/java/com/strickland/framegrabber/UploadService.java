@@ -76,6 +76,14 @@ public class UploadService extends Service {
         }
     }
 
+    /** Android 15 lets a data-sync service run 6 hours a day; past that it must stop. What's left stays queued for the next start. */
+    @Override public void onTimeout(int startId, int fgsType) {
+        Bridge.logNative("uploads paused: Android's 6-hour daily limit for background uploads was reached; they carry on the next time the app opens");
+        if (worker != null) worker.interrupt();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
     @Override public void onDestroy() {
         if (netCb != null) { try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(netCb); } catch (Exception ignored) {} }
         if (worker != null) worker.interrupt();

@@ -796,6 +796,22 @@ function prepHtml() {
     ${doneCopies().length ? `<button id="s-prepdone">Delete copies of finished units (${doneCopies().length} video${doneCopies().length > 1 ? 's' : ''})</button>` : ''}
     ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
 }
+// ---------- updates: the newest build on GitHub, checked at start (at most every 6 hours) and from About ----------
+let upd = null, updPct = -1, updBusy = false;
+const updNew = () => upd && upd.latest > upd.have && upd.url;
+function updHtml() {
+  if (updBusy) return `<p class="small">◐ Downloading the update${updPct >= 0 ? ' ' + updPct + '%' : ''}…</p>`;
+  if (updNew()) return `<p class="small"><b>A newer build is ready: ${esc(upd.tag)}</b>${upd.size ? ' · ' + gb(upd.size) : ''}</p><div class="row wrap"><button id="s-upd-get" class="p">Update now</button></div><p class="muted small">Android asks you to confirm. Your units, photos and settings stay.</p>`;
+  return `<div class="row wrap"><button id="s-upd-check" class="chip">Check for an update</button></div>${upd ? `<p class="muted small">This is the newest build (${esc(upd.tag)}).</p>` : ''}`;
+}
+const paintUpd = () => { const el = $('upd-card'); if (el) el.innerHTML = updHtml(); topPills(); };
+async function checkUpd(loud) {
+  try { upd = await N.checkUpdate(); S.settings.updAt = Date.now(); save(); }
+  catch (x) { if (loud) ui.toast('Could not check: ' + x.message); }
+  paintUpd();
+}
+onNative('update', p => { if (p.err) { updBusy = false; ui.toast('Could not open the installer: ' + p.err); } else updPct = p.pct; paintUpd(); });
+
 // the full tablet test: a Run button, the step it is on, and the last result in plain lines
 function ttestHtml() {
   if (testRunning()) return `<p class="small"><b>◐ Testing:</b> ${esc(testLine() || 'starting')}</p><p class="muted small">Leave this screen open until it finishes.</p>`;
@@ -951,7 +967,7 @@ function renderSettings() {
   html.push(sec('backup', 'Backup and about', '', `<div class="card"><h3>Backup</h3>
     <p class="muted small">Your tags, markups, repairs and notes are copied to “Frame Grabber backup” in the tablet folder every couple of minutes.</p>
     ${st.output ? '<button id="s-restore">Restore from that backup</button>' : '<p class="muted small">Pick a tablet folder under Reports and PDFs to turn this on.</p>'}</div>
-    <div class="card"><h3>About</h3><p class="muted small">Frame Grabber ${esc(nativeInfo().version || '')}${isTablet ? '' : ' (browser preview)'}</p></div>`));
+    <div class="card"><h3>About</h3><p class="muted small">Frame Grabber ${esc(nativeInfo().version || '')}${isTablet ? '' : ' (browser preview)'}</p><div id="upd-card">${updHtml()}</div></div>`));
   $('settings').innerHTML = html.join('');
   const q = $('s-find'); if (q && lastFind) { q.value = lastFind; filterSettings(lastFind); }
 }
@@ -1044,6 +1060,15 @@ $('settings').addEventListener('click', async e => {
     return;
   }
   if (b.id === 's-notif') { N.notifSettings(); return; }
+  if (b.id === 's-upd-check') { checkUpd(true); return; }
+  if (b.id === 's-upd-get') {
+    if (!updNew() || updBusy) return;
+    updBusy = true; updPct = 0; paintUpd();
+    try { await N.getUpdate(upd.url); logEvent('update', 'downloaded ' + upd.tag + ', installer opened'); }
+    catch (x) { ui.toast(x.message); }
+    updBusy = false; paintUpd();
+    return;
+  }
   if (b.id === 's-ttest') {
     if (testRunning()) return;
     if (prepNow && prepNow.running) { ui.toast('Wait for Prepare all videos to finish (or stop it) first'); return; }
@@ -1119,7 +1144,7 @@ async function syncNow(loud) {
     const r = await pull();
     if (r) { if (loud || r.added) ui.toast(`Field app: ${r.added} new, ${r.updated} updated repairs`); ui.changed(); }
     else if (loud) ui.toast('No field app sync file found yet. Turn on "Sync to Drive" in the field app, or pick its backup folder.');
-  } catch (x) { logEvent('sync', x.message); if (loud) ui.toast('Sync: ' + x.message); }
+  } catch (x) { logEvent('sync', x.message); noteDriveError(x.message); if (loud) ui.toast('Sync: ' + x.message); }
   finally { syncing = false; if (view === 'settings') renderSettings(); }
 }
 
@@ -1141,20 +1166,39 @@ async function driveBrowse(path) {
   } catch (e) { $('dfl').textContent = 'Could not open Drive: ' + e.message; }
 }
 
-let pillTimer = null;
-function uploadPill() {
-  const q = N.uploadStatus();
-  const n = (q.waiting || 0) + (q.wifi || 0), f = q.failed || 0;
+let pillTimer = null, pillQ = {};
+/** Drive asked for a fresh sign-in somewhere (uploads, sync, Claude requests): the pill says so and signs in when tapped. */
+let signInLapsed = false;
+function noteDriveError(msg) { if (/sign-in (needed|was not finished)/i.test(String(msg || ''))) { signInLapsed = true; topPills(); } }
+function topPills() {
+  const q = pillQ, n = (q.waiting || 0) + (q.wifi || 0), f = q.failed || 0;
   let t = '';
-  if (q.needsSignIn) t = 'Drive needs sign-in';
+  if (q.needsSignIn || signInLapsed) t = '⚠ Sign in to Drive again';
   else if (n) t = `${n} upload${n > 1 ? 's' : ''} waiting${q.wifi ? ' (some for Wi-Fi)' : ''}`;
   if (f) t += (t ? ', ' : '') + `${f} failed`;
-  const el = $('s-queue'); if (el) el.textContent = t || 'All uploads done';
+  if (!t && updNew()) t = '⬆ Update ready: ' + upd.tag;
+  const el = $('s-queue'); if (el) el.textContent = ((q.needsSignIn || signInLapsed) ? 'Drive sign-in has lapsed: tap the pill at the top or Sign in again' : n || f ? t : 'All uploads done');
   $('top-up').textContent = t; $('top-up').hidden = !t;
-  clearTimeout(pillTimer);
-  if (n || q.needsSignIn) pillTimer = setTimeout(uploadPill, 5000);
 }
-$('top-up').addEventListener('click', () => ui.showView('settings'));
+function uploadPill() {
+  pillQ = N.uploadStatus();
+  topPills();
+  clearTimeout(pillTimer);
+  if ((pillQ.waiting || 0) + (pillQ.wifi || 0) || pillQ.needsSignIn || signInLapsed) pillTimer = setTimeout(uploadPill, 5000);
+}
+$('top-up').addEventListener('click', async () => {
+  if (pillQ.needsSignIn || signInLapsed) {
+    const d = S.settings.drive, who = (d.root && d.root.account) || d.active || '';
+    try {
+      const r = await N.driveSignIn(who);
+      signInLapsed = false; N.retryUploads(); logEvent('drive', 'signed in again' + (r && r.email ? ' as ' + r.email : ''));
+      ui.toast('Signed in again. Uploads and sync carry on'); setTimeout(uploadPill, 1500); syncNow(false);
+    } catch (x) { ui.toast(x.message); }
+    return;
+  }
+  ui.showView('settings');
+  if (updNew()) setTimeout(() => { const el = $('upd-card'); if (el) { const d = el.closest('details'); if (d) d.open = true; el.scrollIntoView({ block: 'center' }); } }, 120);
+});
 
 onNative('speech', p => { const el = $('s-speech-pct'); if (el) el.textContent = p.pct + '%'; });
 
@@ -1381,7 +1425,8 @@ $('b-left').addEventListener('click', leftSheet);
 
 async function aiPoll(loud) {
   if (!aiPending().length) { if (loud) ui.toast('Nothing waiting on Claude'); return; }
-  const n = await collect(applyAnswer);
+  let n = 0;
+  try { n = await collect(applyAnswer); } catch (x) { noteDriveError(x.message); if (loud) ui.toast(x.message); return; }
   if (n) { ui.toast(`Claude answered ${n} request${n > 1 ? 's' : ''}`); ui.changed(); }
   else if (loud) ui.toast(`Still waiting: open the field app (with Tablet app sync on) so Claude can answer`);
   if (view === 'settings') renderSettings();
@@ -1389,6 +1434,10 @@ async function aiPoll(loud) {
 setInterval(() => aiPoll(false), 90e3);
 onNative('resume', () => { prepPoll(); if (S.settings.sources.length) rescan(true); syncNow(false); aiPoll(false); fetchWind(); if (building) building.sunNow(); });
 onNative('pause', () => save(true));
+const nativeNotes = () => N.takeNativeLog().forEach(t => logEvent('app', t));
+onNative('resume', nativeNotes);
+setTimeout(nativeNotes, 2500);
+if (isTablet && Date.now() - (S.settings.updAt || 0) > 6 * 3600e3) setTimeout(() => checkUpd(false), 8000);
 stats();
 ui.showView('building');
 uploadPill();

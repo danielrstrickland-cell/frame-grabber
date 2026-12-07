@@ -2,6 +2,7 @@ package com.strickland.framegrabber;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -31,6 +32,21 @@ import java.util.Map;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
+    /** Writes an uncaught error to crash.txt, then hands it on. */
+    static final class CrashNote implements Thread.UncaughtExceptionHandler {
+        final File dir; final Thread.UncaughtExceptionHandler next;
+        CrashNote(File dir, Thread.UncaughtExceptionHandler next) { this.dir = dir; this.next = next; }
+        @Override public void uncaughtException(Thread t, Throwable e) {
+            try (FileOutputStream o = new FileOutputStream(new File(dir, "crash.txt"))) {
+                java.io.StringWriter sw = new java.io.StringWriter();
+                e.printStackTrace(new java.io.PrintWriter(sw));
+                String txt = new java.util.Date() + " on " + t.getName() + ": " + sw;
+                o.write(txt.substring(0, Math.min(3000, txt.length())).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (Throwable ignored) {}
+            if (next != null) next.uncaughtException(t, e);
+        }
+    }
+
     LocalServer server;
     WebView web;
     Bridge bridge;
@@ -43,8 +59,37 @@ public class MainActivity extends Activity {
     private final Map<Integer, String> pendingCb = new HashMap<>();
     private final Map<Integer, ResultMapper> pendingMap = new HashMap<>();
 
+    /** Why the app last stopped, when Android killed it (memory, a crash, not answering); null when it was closed normally or this was said before. */
+    static String lastExit(Context ctx) {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            java.util.List<android.app.ApplicationExitInfo> l = am.getHistoricalProcessExitReasons(null, 0, 1);
+            if (l == null || l.isEmpty()) return null;
+            android.app.ApplicationExitInfo e = l.get(0);
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("exits", 0);
+            if (sp.getLong("seen", 0) >= e.getTimestamp()) return null;
+            sp.edit().putLong("seen", e.getTimestamp()).apply();
+            int r = e.getReason();
+            if (r == android.app.ApplicationExitInfo.REASON_USER_REQUESTED || r == android.app.ApplicationExitInfo.REASON_EXIT_SELF
+                    || r == android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED || r == android.app.ApplicationExitInfo.REASON_USER_STOPPED) return null;
+            String why = r == android.app.ApplicationExitInfo.REASON_LOW_MEMORY ? "Android closed it to free memory"
+                    : r == android.app.ApplicationExitInfo.REASON_CRASH ? "it crashed"
+                    : r == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE ? "it crashed in native code (video or speech engine)"
+                    : r == android.app.ApplicationExitInfo.REASON_ANR ? "it stopped responding"
+                    : r == android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE ? "it used too much battery or processor"
+                    : r == android.app.ApplicationExitInfo.REASON_SIGNALED ? "Android stopped it (signal " + e.getStatus() + ")"
+                    : "reason " + r;
+            return "last time the app stopped because " + why + " (" + new java.util.Date(e.getTimestamp()) + ", memory " + (e.getPss() >> 10) + " MB)"
+                    + (e.getDescription() != null ? ": " + e.getDescription() : "");
+        } catch (Throwable t) { return null; }
+    }
+
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        // an error nothing caught: write it down so the page can log it next time, then let Android close the app as usual
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        if (!(prev instanceof CrashNote)) Thread.setDefaultUncaughtExceptionHandler(new CrashNote(getFilesDir(), prev));
         PrepService.ui = this;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
@@ -67,6 +112,14 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setTextZoom(100);
         web.setWebViewClient(new WebViewClient() {
+            // the page's process died (usually Android taking memory back): start the screen again instead of the whole app closing
+            @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+                Bridge.logNative("the page's process " + (d.didCrash() ? "crashed" : "was closed by Android to free memory") + "; the screen was reloaded");
+                if (web == v) { stack.removeView(v); web = null; }
+                v.destroy();
+                recreate();
+                return true;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView v, android.webkit.WebResourceRequest req) {
                 Uri u = req.getUrl();
                 if ("127.0.0.1".equals(u.getHost())) return false;
