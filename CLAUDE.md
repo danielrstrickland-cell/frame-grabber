@@ -169,9 +169,12 @@ Read this first and open only the files the task touches.
   grab, findings, captions, saves. PDF (`Pdfs`): "What was checked" table, coloured findings + legend, findings under each photo,
   statement (`settings.statement` or default), "Original files" page with SHA-256. Clips drop audio unless `settings.clipSound`
   (Florida all-party consent; `setRemoveAudio`).
-- fg-43 QR cards save paper: `Pdfs.qrSheet` lays out 15 a page (3 x 5, code ~1.6 in, shared cut lines). Building tab QR button opens a
-  sheet (`printCards` in app.js): your drops first (today's `S.plan.drops` + drops with a stage up in `S.stageAt`, their stacks from
-  `S.stackMap`), then never printed in the whole building, then typed unit numbers or all. Printed units get `unitMeta(u).qrAt`.
+- fg-43/44 QR cards: one card per drop and unit (owner: "made for the drop and unit"), payload `LAPALMA:UNIT:408:D6` (old cards
+  `LAPALMA:UNIT:408` still read); `Media.scanTag` returns {unit, drop} and the page sets `v.drop`. `Pdfs.qrSheet` lays out 15 a page
+  (3 x 5, code ~1.6 in, shared cut lines), label "D6 / 4 / A" like the blue spray marks (letter = the stack's place in
+  `S.stackMap[drop].stacks` when a drop has two). Building tab QR button (`cardsFor(drops)`, `printCards` in app.js): your drops
+  first (today's `S.plan.drops` + drops with a stage up in `S.stageAt`), typed drops or units, or the whole building not printed yet;
+  printed cards in `S.qrPrinted["drop|unit"]`. A drop with no stacks set (e.g. 28A) has no cards.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

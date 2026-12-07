@@ -177,7 +177,7 @@ public final class Media {
         finally { tmp.delete(); }
     }
 
-    /** Looks for a LAPALMA:UNIT:### QR code in the first seconds of the video. */
+    /** Looks for a LAPALMA:UNIT:### (or LAPALMA:UNIT:###:D<drop>) QR code in the first seconds of the video. */
     public static String scanQr(Context ctx, Uri uri, long durationMs) {
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         try {
@@ -207,7 +207,14 @@ public final class Media {
     public static JSONObject scanTag(Context ctx, Uri uri, long durationMs, Set<String> valid) throws Exception {
         JSONObject o = new JSONObject();
         String qr = scanQr(ctx, uri, durationMs);
-        if (qr != null) { o.put("unit", qr); o.put("src", "qr"); return o; }
+        if (qr != null) {
+            // cards from fg-44 say "408:D6" (unit and drop); older ones just the unit
+            String[] pr = qr.split(":D", 2);
+            o.put("unit", pr[0].replaceAll("\\D", ""));
+            if (pr.length > 1 && !pr[1].isEmpty()) o.put("drop", pr[1].trim());
+            o.put("src", "qr");
+            return o;
+        }
         if (valid == null || valid.isEmpty()) return o;
         MediaMetadataRetriever r = new MediaMetadataRetriever();
         TextRecognizer rec = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);

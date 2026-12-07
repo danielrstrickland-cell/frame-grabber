@@ -267,43 +267,55 @@ $('b-stagebtn').addEventListener('click', () => {
   if (building) { building.setup(false); building.stageMode(stageMode); }
 });
 $('b-reset').addEventListener('click', () => { if (closeup) closeCloseup(); if (building) building.resetView(); });
-// QR cards: 15 a page, and by default only the units whose card has never been printed (unitMeta(u).qrAt)
+// QR cards: one per drop and unit (a unit on two drops gets a card for each), 15 a page, labelled like the blue
+// spray marks ("D6 / 4 / A"). Printed ones are remembered in S.qrPrinted["drop|unit"].
+const dropOrder = (a, b) => (parseInt(a) - parseInt(b)) || String(a).localeCompare(String(b));
+function cardsFor(drops) {
+  const out = [];
+  [...new Set(drops.map(String))].filter(d => S.stackMap[d]).sort(dropOrder).forEach(d => {
+    const st = S.stackMap[d].stacks || [];
+    st.forEach((stack, i) => { for (let f = 1; f <= FLOORS; f++) out.push({ unit: unitNum(f, stack), stack: String(stack), floor: String(f), drop: d, letter: st.length > 1 ? 'ABCDEFGH'[i] : '' }); });
+  });
+  return out;
+}
+const cardKey = c => c.drop + '|' + c.unit;
 async function printCards(list) {
   try {
     await N.qrSheet(list, true);
-    const now = Date.now(); list.forEach(x => { unitMeta(x.unit).qrAt = now; }); save();
+    S.qrPrinted = S.qrPrinted || {};
+    const now = Date.now(); list.forEach(c => { S.qrPrinted[cardKey(c)] = now; }); save();
     logEvent('qr', 'cards sent to print: ' + list.length + ' (' + Math.ceil(list.length / 15) + ' pages)');
   } catch (e) { ui.toast('Could not make the cards: ' + e.message); }
 }
 $('b-qr').addEventListener('click', () => {
-  const units = knownUnits();
-  if (!units.length) { ui.toast('Set at least one stack first'); return; }
-  const fresh = units.filter(x => !(S.units[x.unit] || {}).qrAt), pages = n => Math.ceil(n / 15) + (Math.ceil(n / 15) === 1 ? ' page' : ' pages');
+  const allDrops = Object.keys(S.stackMap || {}).filter(d => (S.stackMap[d].stacks || []).length);
+  if (!allDrops.length) { ui.toast('Set at least one stack first'); return; }
+  const printed = c => !!(S.qrPrinted || {})[cardKey(c)], pages = n => Math.ceil(n / 15) + (Math.ceil(n / 15) === 1 ? ' page' : ' pages');
   // the drops you are working: today's planned drops and any drop with a stage up
   const mine = [...new Set((S.plan && S.plan.date === today() ? S.plan.drops : []).map(String)
-    .concat(Object.entries(S.stageAt || {}).filter(([, v]) => v && v.on !== false && (v.on || v.floor)).map(([k]) => String(k))))];
-  const myStacks = new Set(mine.flatMap(d => (S.stackMap[d] || {}).stacks || []));
-  const onMine = units.filter(x => myStacks.has(x.stack)), onMineNew = onMine.filter(x => !(S.units[x.unit] || {}).qrAt);
-  ui.modal(`<h3>Unit QR cards</h3><p class="muted small">15 cards a page. Cut on the dashes and keep one card per unit; it can be used again.</p>
-    ${mine.length ? `<p class="small"><b>Your drops:</b> ${mine.map(d => 'Drop ' + esc(d)).join(', ')} (stacks ${[...myStacks].sort((a, b) => a - b).map(esc).join(', ') || 'not set'})</p>
-      <div class="row wrap">${onMineNew.length ? `<button data-q="mine" class="go">Print ${onMineNew.length} not printed yet · ${pages(onMineNew.length)}</button>` : '<span class="small">All cards for your drops have been printed.</span>'}${onMine.length && onMine.length !== onMineNew.length ? `<button data-q="mineall">All ${onMine.length} on these drops</button>` : ''}</div>`
-      : '<p class="muted small">No drops marked for today and no stage up. Mark your drops on the Building tab to print just theirs.</p>'}
-    <p class="muted small" style="margin-top:12px">Whole building:</p>
-    <div class="row wrap">${fresh.length ? `<button data-q="new"${mine.length ? '' : ' class="go"'}>Print the ${fresh.length} never printed · ${pages(fresh.length)}</button>` : '<span class="small">Every unit\'s card has been printed.</span>'}</div>
-    <p class="muted small" style="margin-top:12px">Lost or damaged cards:</p>
-    <div class="row wrap"><input id="q-one" inputmode="numeric" placeholder="Unit numbers, e.g. 408 512" style="flex:1;min-width:180px"><button data-q="some">Print these</button></div>
-    <div class="row wrap" style="margin-top:8px"><button data-q="all">Print all ${units.length} · ${pages(units.length)}</button><button data-close>Cancel</button></div>`, e => {
+    .concat(Object.entries(S.stageAt || {}).filter(([, v]) => v && v.on !== false && (v.on || v.floor)).map(([k]) => String(k))))].filter(d => S.stackMap[d]).sort(dropOrder);
+  const onMine = cardsFor(mine), onMineNew = onMine.filter(c => !printed(c));
+  const all = cardsFor(allDrops), allNew = all.filter(c => !printed(c));
+  ui.modal(`<h3>QR cards for each drop and unit</h3><p class="muted small">15 cards a page, labelled like the blue marks (D6 / 4 / A). Hold the card up at the start of the video and the tablet files it under that unit and drop. Cut on the dashes; each card can be used again.</p>
+    ${mine.length ? `<p class="small"><b>Your drops:</b> ${mine.map(d => 'Drop ' + esc(d)).join(', ')}</p>
+      <div class="row wrap">${onMineNew.length ? `<button data-q="mine" class="go">Print ${onMineNew.length} cards · ${pages(onMineNew.length)}</button>` : '<span class="small">All cards for your drops have been printed.</span>'}${onMine.length !== onMineNew.length ? `<button data-q="mineall">Reprint all ${onMine.length}</button>` : ''}</div>`
+      : '<p class="muted small">No drops marked for today and no stage up. Mark your drops on the Building tab, or type them below.</p>'}
+    <p class="muted small" style="margin-top:12px">Other drops or single units:</p>
+    <div class="row wrap"><input id="q-one" placeholder="Drops or units, e.g. 7 12 28A or 408" style="flex:1;min-width:200px"><button data-q="some">Print these</button></div>
+    <p class="muted small" style="margin-top:12px">Whole building: ${all.length} cards over ${allDrops.length} drops.</p>
+    <div class="row wrap">${allNew.length ? `<button data-q="new">Print the ${allNew.length} not printed yet · ${pages(allNew.length)}</button>` : ''}<button data-close>Cancel</button></div>`, e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.close != null) { ui.closeModal(); return; }
     let list = null;
-    if (b.dataset.q === 'new') list = fresh;
     if (b.dataset.q === 'mine') list = onMineNew;
     if (b.dataset.q === 'mineall') list = onMine;
-    if (b.dataset.q === 'all') list = units;
+    if (b.dataset.q === 'new') list = allNew;
     if (b.dataset.q === 'some') {
-      const want = new Set(($('q-one').value.match(/\d{3,4}/g) || []));
-      list = units.filter(x => want.has(String(x.unit)));
-      if (!list.length) { ui.toast('None of those are known units'); return; }
+      const toks = ($('q-one').value.toUpperCase().match(/[0-9]+A?/g) || []);
+      const drops = toks.filter(t => t.length <= 2 || /A$/.test(t)).map(t => t.replace(/^0+/, ''));
+      const units = new Set(toks.filter(t => /^\d{3}$/.test(t)));
+      list = cardsFor(drops).concat(all.filter(c => units.has(c.unit) && !drops.includes(c.drop)));
+      if (!list.length) { ui.toast('No known drops or units in that'); return; }
     }
     if (list && list.length) { ui.closeModal(); printCards(list); }
   });
@@ -628,7 +640,7 @@ async function readQr(list, quiet) {
     try {
       const r = await N.scanTag(v.uri, v.duration || 0, valid);
       v.qr = true;
-      if (r && r.unit) { v.unit = String(r.unit).replace(/\D/g, ''); v.tagSrc = r.src === 'ocr' ? 'ocr' : 'qr'; found++; }
+      if (r && r.unit) { v.unit = String(r.unit).replace(/\D/g, ''); if (r.drop) v.drop = String(r.drop); v.tagSrc = r.src === 'ocr' ? 'ocr' : 'qr'; found++; }
       else if (speech) {
         const t = await N.transcribe(v.uri, 0, Math.min(15000, v.duration || 15000));
         if (t && t.unit) { v.unit = t.unit; v.tagSrc = 'voice'; found++; }

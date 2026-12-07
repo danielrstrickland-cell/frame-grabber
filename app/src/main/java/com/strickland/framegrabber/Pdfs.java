@@ -350,7 +350,7 @@ public final class Pdfs {
         return out;
     }
 
-    /** Printable QR unit cards, 2 x 4 per page. Payload LAPALMA:UNIT:406 */
+    /** Printable QR cards, 3 x 5 per page, one per drop and unit. Payload LAPALMA:UNIT:408:D6 (unit 408 on drop 6). */
     public static File qrSheet(File filesDir, JSONArray units, String title) throws Exception {
         File dir = new File(filesDir, "pdf");
         dir.mkdirs();
@@ -387,17 +387,28 @@ public final class Pdfs {
                 JSONObject u = units.getJSONObject(i + k);
                 float x = mx + (k % cols) * cw, y = my + (k / cols) * ch;
                 int qs = (int) (ch - 30);
-                BitMatrix m = writer.encode("LAPALMA:UNIT:" + u.optString("unit"), BarcodeFormat.QR_CODE, 64, 64, hints);
+                String drop = u.optString("drop");
+                BitMatrix m = writer.encode("LAPALMA:UNIT:" + u.optString("unit") + (drop.isEmpty() ? "" : ":D" + drop), BarcodeFormat.QR_CODE, 64, 64, hints);
                 float cell = qs / (float) m.getWidth();
                 float qx = x + 8, qy = y + 10;
                 for (int yy = 0; yy < m.getHeight(); yy++)
                     for (int xx = 0; xx < m.getWidth(); xx++)
                         if (m.get(xx, yy)) c.drawRect(qx + xx * cell, qy + yy * cell, qx + (xx + 1) * cell + 0.3f, qy + (yy + 1) * cell + 0.3f, black);
-                float tx = qx + qs + 6;
-                c.drawText("UNIT", tx, y + 34, sub);
-                c.drawText(u.optString("unit"), tx, y + 62, big);
-                c.drawText("Stack " + u.optString("stack"), tx, y + 80, sub);
-                c.drawText("Floor " + u.optString("floor"), tx, y + 92, sub);
+                float tx = qx + qs + 6, room = x + cw - tx - 5;
+                c.drawText("UNIT", tx, y + 30, sub);
+                c.drawText(u.optString("unit"), tx, y + 58, big);
+                if (!drop.isEmpty()) {
+                    // the same words as the blue mark on the wall: D6 / 4 / A
+                    String mark = "D" + drop + " / " + u.optString("floor") + (u.optString("letter").isEmpty() ? "" : " / " + u.optString("letter"));
+                    TextPaint mk = tp(12, true, Color.BLACK);
+                    while (mk.measureText(mark) > room && mk.getTextSize() > 7) mk.setTextSize(mk.getTextSize() - 0.5f);
+                    c.drawText(mark, tx, y + 76, mk);
+                    c.drawText("Drop " + drop, tx, y + 92, sub);
+                    c.drawText("Stack " + u.optString("stack"), tx, y + 104, sub);
+                } else {
+                    c.drawText("Stack " + u.optString("stack"), tx, y + 80, sub);
+                    c.drawText("Floor " + u.optString("floor"), tx, y + 92, sub);
+                }
                 c.drawText(title + " · hold near the lens at the start", x + 8, y + ch - 8, tiny);
             }
             doc.finishPage(page);
