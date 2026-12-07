@@ -1,4 +1,4 @@
-import { findDuplicates, logEvent, codeOf, openingLines } from './state.js';
+import { findDuplicates, logEvent, codeOf, openingLines, stageIdx, unitNum } from './state.js';
 import { ask, collect, pending as aiPending, ready as aiReady } from './claude.js';
 import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
   FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
@@ -122,7 +122,11 @@ function renderBar() {
     heat: '<span><i class="lg" style="background:#f5d33b"></i>a few</span><span><i class="lg" style="background:#e8742a"></i>more</span><span><i class="lg" style="background:#c4271d"></i>8 or more callouts and repairs</span>',
     pins: '<span><i class="lg" style="background:#378add"></i>saved photo</span><span><i class="lg" style="background:#f29a1f"></i>not saved yet</span><span class="small">Tap a pin to open the photo</span>',
   };
-  $('b-legend').innerHTML = L[viewMode] + (on('stages') ? '<span><i class="lg" style="background:#ffd23f"></i>swing stage</span>' : '');
+  // repairs by stage, with counts: tap one to show only those on the model
+  const reps = on('repairs') ? Object.values(S.repairs).filter(r => !r.deleted) : [];
+  const stageLegend = reps.length && (viewMode === 'status' || viewMode === 'repairs') ? `<div class="stlg"><b class="small">Repairs on the model</b>${[...stagesList().map(([, n], i) => [i, n]), [-1, 'Not started']].map(([i, n]) => {
+    const c = reps.filter(r => stageIdx(r) === i).length; return c ? `<button class="chip${stageFilter === i ? ' on' : ''}" data-rstage="${i}"><i class="lg" style="background:${stageColor(i, stagesList().length)}"></i>${esc(n)} ${c}</button>` : ''; }).join('')}${stageFilter != null ? '<button class="chip" data-rstage="all">Show all</button>' : ''}</div>` : '';
+  $('b-legend').innerHTML = L[viewMode] + (on('stages') ? '<span><i class="lg" style="background:#ffd23f"></i>swing stage</span>' : '') + stageLegend;
 }
 $('b-bar').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || !building) return;
@@ -152,12 +156,32 @@ function renderCards() {
   if (on('cutaway')) h += `<div class="bcard"><h4>Floors shown</h4><input type="range" id="b-cut" min="1" max="${FLOORS}" step="1" value="${cutFloor}"><div class="small">1 to ${cutFloor}${cutFloor < FLOORS ? ' · floors above hidden' : ''}</div></div>`;
   if (on('replay')) {
     const t0 = replayStart(), span = Math.max(1, Date.now() - t0);
-    h += `<div class="bcard"><h4>Replay progress</h4><input type="range" id="b-replay" min="0" max="100" step="1" value="${replayPct}"><div class="small">${replayPct >= 100 ? 'Today, live' : esc(fmtDay(t0 + span * replayPct / 100))}</div></div>`;
+    h += `<div class="bcard"><h4>Replay progress</h4><input type="range" id="b-replay" min="0" max="100" step="1" value="${replayPct}"><div class="small">${replayPct >= 100 ? 'Today, live' : esc(fmtDay(t0 + span * replayPct / 100))}</div>
+      <div class="row"><button id="b-play">${replayTimer ? '■ Stop' : '▶ Play'}</button><span class="small muted">Units and repairs appear as they happened</span></div></div>`;
   }
   $('b-cards').innerHTML = h;
 }
-let cutFloor = FLOORS, replayPct = 100;
-const replayStart = () => Math.min(Date.now() - 864e5, ...Object.values(S.shots).map(s => s.takenAt || s.created), ...Object.values(S.videos).map(v => v.start || Date.now()), ...Object.values(S.units).map(m => m.doneAt || Date.now()));
+let cutFloor = FLOORS, replayPct = 100, stageFilter = null, replayTimer = null;
+$('b-legend').addEventListener('click', e => {
+  const b = e.target.closest('[data-rstage]'); if (!b) return;
+  const v = b.dataset.rstage; stageFilter = v === 'all' || stageFilter === +v ? null : +v;
+  if (building) building.setStageFilter(stageFilter); renderBar();
+});
+// replay: the slider, or Play to watch the job from its first day to today
+function setReplayPct(p) {
+  replayPct = p; const t0 = replayStart(), at = t0 + (Date.now() - t0) * p / 100;
+  if (building) building.setReplay(p >= 100 ? null : at);
+  const sl = $('b-replay'); if (sl) { sl.value = p; sl.nextElementSibling.textContent = p >= 100 ? 'Today, live' : fmtDay(at); }
+}
+function playReplay() {
+  if (replayTimer) { clearInterval(replayTimer); replayTimer = null; setReplayPct(100); paintPlay(); return; }
+  let p = 0; setReplayPct(0);
+  replayTimer = setInterval(() => { p += 1; setReplayPct(Math.min(100, p)); if (p >= 100) { clearInterval(replayTimer); replayTimer = null; paintPlay(); } }, 140);
+  paintPlay();
+}
+const paintPlay = () => { const b = $('b-play'); if (b) b.textContent = replayTimer ? '■ Stop' : '▶ Play'; };
+const replayStart = () => Math.min(Date.now() - 864e5, ...Object.values(S.shots).map(s => s.takenAt || s.created), ...Object.values(S.videos).map(v => v.start || Date.now()), ...Object.values(S.units).map(m => m.doneAt || Date.now()),
+  ...Object.values(S.repairs).flatMap(r => Object.values(r.st || {}).map(e => Date.parse(e.date) || Date.now())));
 const compass = d => ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'][Math.round(((d || 0) % 360) / 22.5) % 16];
 $('b-cards').addEventListener('input', e => {
   if (e.target.id === 'b-cut') { cutFloor = +e.target.value; if (building) building.setCutaway(cutFloor); e.target.nextElementSibling.textContent = `1 to ${cutFloor}${cutFloor < FLOORS ? ' · floors above hidden' : ''}`; }
@@ -168,6 +192,7 @@ $('b-cards').addEventListener('input', e => {
   }
 });
 $('b-cards').addEventListener('click', e => {
+  if (e.target.id === 'b-play') { playReplay(); return; }
   const b = e.target.closest('[data-plan]'); if (!b) return;
   const d = b.dataset.plan;
   if (S.plan.date !== today()) S.plan = { date: today(), drops: [] };
@@ -347,6 +372,7 @@ function renderUnitCard() {
       ${on('closeup') ? '<button data-a="close" class="go">Close-up</button>' : ''}
       ${on('repairs') ? '<button data-a="repair">+ Repair (no pin)</button>' : ''}
       <button data-a="videos">${vids.length ? 'Open its videos' : 'Find its videos'}</button>
+      ${on('claude') && vids.length ? `<button data-a="pass">✦ First pass${passNew(u) ? ' · ' + passNew(u) + ' to review' : ''}</button>` : ''}
       <button data-a="pdf">Make PDF report</button>
       ${meta.pdf ? `<button data-a="openpdf">Open last PDF</button>` : ''}
       ${on('asbuilt') && reps.length ? '<button data-a="asbuilt">As-built for this unit</button>' : ''}
@@ -366,6 +392,7 @@ $('b-unit').addEventListener('click', async e => {
   const rr = e.target.closest('[data-repair]');
   if (rr) { editRepair(ui, rr.dataset.repair); return; }
   const b = e.target.closest('[data-a]'); if (!b || !selUnit) return;
+  if (b.dataset.a === 'pass') { const ps = (S.passes || {})[selUnit]; if (ps && (ps.busy || ps.picks.length || ps.asked > ps.answered)) passSheet(selUnit); else firstPass(selUnit); return; }
   const u = selUnit, a = b.dataset.a;
   if (a === 'close') openCloseup(u, selDrop);
   if (a === 'repair') { const r = newRepair({ unit: u, drop: selDrop || dropsForUnit(u)[0] }); save(); editRepair(ui, r.id, { fresh: true }); }
@@ -897,7 +924,8 @@ function renderSettings() {
     <div class="sw"><span>Read repairs, drops and bid items from the field app</span>${tog('read', sy.read, 'data-sync')}</div>
     <div class="sw"><span>Send repairs made here back to the field app</span>${tog('write', sy.write, 'data-sync')}</div>
     <div class="bar"><span class="grow">${sy.backupTree ? 'Backup folder: <b>' + esc(sy.backupName || 'picked') + '</b>' : '<span class="muted">No tablet backup folder (Downloads usually)</span>'}</span><button id="s-bfold">${sy.backupTree ? 'Change' : 'Pick folder'}</button></div>
-    ${on('claude') ? `<div class="bar"><span class="grow small muted">✦ Claude helper: ${aiPending().length ? aiPending().length + ' waiting for the field app' : 'nothing waiting'}. Answers come when the field app is open somewhere with Tablet app sync on.</span><button id="s-aipoll">Check for answers</button></div>` : ''}
+    ${on('claude') ? `<div class="bar"><span class="grow small muted">✦ Claude helper: ${aiPending().length ? aiPending().length + ' waiting for the field app' : 'nothing waiting'}. Answers come when the field app is open somewhere with Tablet app sync on.</span><button id="s-aipoll">Check for answers</button></div>
+    <div class="bar"><span class="grow small muted">✦ First pass: Claude looks through each unit's videos and suggests the photos and notes. ${Object.keys(S.passes || {}).length} unit${Object.keys(S.passes || {}).length === 1 ? '' : 's'} done.</span><button id="s-passall">${passAll ? 'Stop' : 'First pass on every unit'}</button></div>` : ''}
     <div class="bar"><span class="grow small muted">${sy.lastAt ? 'Last read ' + esc(fmtDate(sy.lastAt)) + ' · ' + esc(sy.lastFrom || '') : 'Not read yet'}</span><button class="go" id="s-syncnow">Sync now</button></div></div>` : ''}`));
   const groups = {};
   FEATURES.forEach(([k, l, g]) => (groups[g] = groups[g] || []).push([k, l]));
@@ -953,6 +981,7 @@ $('settings').addEventListener('click', async e => {
   }
   if (b.id === 's-syncnow') syncNow(true);
   if (b.id === 's-aipoll') aiPoll(true);
+  if (b.id === 's-passall') { firstPassAll(); setTimeout(renderSettings, 300); return; }
   if (b.id === 's-scale' || b.id === 's-scale-pdf') { try { const rel = await N.scaleCards(b.id === 's-scale'); if (b.id === 's-scale-pdf') N.openFile(rel, 'application/pdf'); } catch (x) { ui.toast('Could not make them: ' + x.message); } }
   if (b.dataset.btsave) {
     const t = S.settings.balconyTypes.find(x => x.id === b.dataset.btsave); if (!t) return;
@@ -1125,11 +1154,135 @@ function applyAnswer(a, p) {
     editor.aiLine();
   }
   if (p.kind === 'summary') { const m = unitMeta(p.ref); m.aiSummary = String(a.text || '').trim(); m.aiAt = Date.now(); }
+  if (p.kind === 'pass') {
+    const [u, at] = String(p.ref).split(':'), ps = (S.passes || {})[u]; if (!ps || String(ps.at) !== at) return;
+    const fr = (ps.batches || {})[p.ref] || [];
+    ps.answered = (ps.answered || 0) + 1;
+    (a.picks || []).forEach(k => { const f = fr[(+k.i || 0) - 1]; if (f) ps.picks.push({ id: uid('k'), videoId: f.v, t: f.t, rel: f.rel, note: String(k.note || '').trim(), type: k.type || '', state: 'new' }); });
+    if (ps.batches) delete ps.batches[p.ref];
+    if (passOpen === u) passSheet(u);
+  }
   if (p.kind === 'tag') {
     const v = S.videos[p.ref], u = String(a.unit || '').replace(/\D/g, '');
     if (v && !v.unit && u && knownUnits().some(k => k.unit === u)) { v.unit = u; v.tagSrc = 'claude'; regroup(); }
   }
 }
+// ---------- Claude first pass: frames from a unit's videos go to Claude in small batches; you review what it picks ----------
+let passOpen = null, passAll = false;
+const passNew = u => (((S.passes || {})[u] || {}).picks || []).filter(k => k.state === 'new').length;
+/** A tiny grey thumbnail of a grabbed frame, to drop frames that look like the one before. */
+function frameSig(rel) {
+  return new Promise(res => {
+    const im = new Image();
+    im.onload = () => { try { const c = document.createElement('canvas'); c.width = 16; c.height = 12; const g = c.getContext('2d'); g.drawImage(im, 0, 0, 16, 12); const d = g.getImageData(0, 0, 16, 12).data, o = []; for (let i = 0; i < d.length; i += 4) o.push((d[i] + d[i + 1] * 2 + d[i + 2]) >> 2); res(o); } catch (e) { res(null); } };
+    im.onerror = () => res(null); im.src = fileUrl(rel);
+  });
+}
+const sigDiff = (a, b) => a && b ? a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length : 99;
+async function firstPass(u, quiet) {
+  if (!aiReady()) { ui.toast('Sign in to Google and pick the Drive folder in Settings first: Claude is reached through the field app'); return; }
+  const vids = videosFor(u).filter(v => !v.dupOf);
+  if (!vids.length) { ui.toast('No videos are tagged to Unit ' + u + ' yet'); return; }
+  S.passes = S.passes || {};
+  const old = S.passes[u], ps = S.passes[u] = { at: Date.now(), frames: 0, asked: 0, answered: 0, busy: true, batches: {}, picks: ((old && old.picks) || []).filter(k => k.state === 'kept') };
+  save(); if (!quiet) passSheet(u);
+  let batch = [], last = null;
+  const flush = async () => {
+    if (!batch.length) return; const b = batch; batch = [];
+    const ref = u + ':' + ps.at + ':' + ps.asked;
+    ps.batches[ref] = b.map(f => ({ v: f.v.id, t: f.t, rel: f.rel }));
+    try { if (await ask('pass', ref, { unit: u, frames: b.map((f, i) => ({ i: i + 1, video: f.v.name, at: fmtClock(f.t) })) }, b.map(f => f.rel))) ps.asked++; } catch (e) { delete ps.batches[ref]; }
+    save(); if (passOpen === u) passSheet(u);
+  };
+  for (const v of vids) {
+    const dur = v.duration || 0, n = Math.max(1, Math.min(36, Math.floor(dur / 2500))), step = dur / (n + 1);
+    for (let i = 1; i <= n; i++) {
+      const ms = Math.round(step * i);
+      try {
+        const g = await N.grab(v.uri, ms, 'pass_' + v.id + '_' + i, v.proxy || '');
+        const sig = await frameSig(g.file);
+        if (sigDiff(sig, last) < 5) continue; // the camera hadn't moved
+        last = sig; batch.push({ v, t: ms / 1000, rel: g.file }); ps.frames++;
+        if (batch.length === 4) await flush();
+      } catch (e) {}
+    }
+  }
+  await flush(); ps.busy = false; save();
+  if (passOpen === u) passSheet(u); else if (!quiet) ui.toast('Unit ' + u + ': frames sent to Claude');
+}
+async function keepPick(u, k) {
+  const v = S.videos[k.videoId]; if (!v) throw new Error('its video is gone');
+  const id = uid('s'), r = await N.grab(v.uri, Math.round(k.t * 1000), id, v.proxy || ''), c = codeOf(k.type);
+  const seq = shotsFor(u).reduce((m, s) => Math.max(m, s.seq || 0), 0) + 1;
+  S.shots[id] = { id, unit: u, videoId: v.id, t: k.t, takenAt: (v.start || Date.now()) + k.t * 1000, raw: r.file, w: r.w, h: r.h, anns: [], note: k.note, noteBy: 'claude',
+    ai: { note: k.note, type: k.type || '', typeName: c ? c.name : '' }, seq, created: Date.now(), saved: false };
+  k.state = 'kept'; k.shot = id;
+}
+function passSheet(u) {
+  const ps = (S.passes || {})[u]; if (!ps) return; passOpen = u;
+  const fresh = ps.picks.filter(k => k.state === 'new'), kept = ps.picks.filter(k => k.state === 'kept').length, waiting = ps.asked - (ps.answered || 0);
+  const pct = ps.asked ? Math.round((ps.answered || 0) * 100 / ps.asked) : 0;
+  modal(`<h3>✦ First pass · Unit ${esc(u)}</h3>
+    <p class="small muted">${videosFor(u).length} video${videosFor(u).length > 1 ? 's' : ''} · ${ps.frames} frames ${ps.busy ? 'so far' : 'checked'} · ${ps.picks.length} picked${kept ? ' · ' + kept + ' kept' : ''}</p>
+    <div class="prog"><i style="width:${ps.busy ? Math.max(8, pct) : pct}%"></i></div>
+    <p class="small muted">${ps.busy ? 'Pulling frames from the videos… ' : ''}${ps.asked ? `${ps.answered || 0} of ${ps.asked} batches answered` : 'Nothing sent yet'}${waiting > 0 ? ' · open the field app (Tablet app sync on) so Claude can answer' : ''}</p>
+    <div class="picks">${fresh.map(k => { const v = S.videos[k.videoId], c = codeOf(k.type); return `<div class="pick"><img src="${esc(fileUrl(k.rel))}" alt="">
+      <div><div class="small">${c ? `<span class="mk asis">${esc(c.name)}</span> ` : ''}<b>${fmtClock(k.t)}</b> · ${esc(v ? v.name : '')}</div><div>${esc(k.note || 'No note')}</div>
+      <div class="row"><button class="go" data-keep="${k.id}">✓ Keep</button><button data-edit="${k.id}">Edit</button><button data-skip="${k.id}">Skip</button></div></div></div>`; }).join('')
+      || `<p class="hint">${waiting > 0 || ps.busy ? 'Picks show up here as Claude answers.' : ps.picks.length ? 'All reviewed.' : 'Claude found nothing worth a photo in these frames.'}</p>`}</div>
+    <div class="bar">${fresh.length > 1 ? `<button class="go" data-keepall>Keep all ${fresh.length}</button>` : ''}<button data-check>Check for answers</button><span class="grow"></span>${!ps.busy && !waiting ? '<button data-again>Run again</button>' : ''}<button data-x>Close</button></div>`, async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const pick = id => ps.picks.find(k => k.id === id);
+    try {
+      if ('x' in b.dataset) { passOpen = null; closeModal(); ui.changed(); return; }
+      if ('check' in b.dataset) { await aiPoll(true); passSheet(u); return; }
+      if ('again' in b.dataset) { firstPass(u); return; }
+      if (b.dataset.skip) pick(b.dataset.skip).state = 'skipped';
+      if (b.dataset.keep) { b.disabled = true; await keepPick(u, pick(b.dataset.keep)); }
+      if ('keepall' in b.dataset) { b.disabled = true; b.textContent = 'Keeping…'; for (const k of fresh) await keepPick(u, k); ui.toast(fresh.length + ' photos added to Unit ' + u); }
+      if (b.dataset.edit) { const k = pick(b.dataset.edit), v = S.videos[k.videoId]; k.state = 'skipped'; save(); passOpen = null; closeModal(); if (v) { ui.showView('editor'); editor.openVideo(v, k.t); } return; }
+    } catch (x) { ui.toast('Could not do that: ' + x.message); }
+    save(); passSheet(u);
+  });
+}
+/** Every unit that has videos and no first pass yet, one after another. */
+async function firstPassAll() {
+  if (passAll) { passAll = false; return; }
+  const todo = knownUnits().map(k => k.unit).filter(u => videosFor(u).some(v => !v.dupOf) && !(S.passes || {})[u]);
+  if (!todo.length) { ui.toast('Every unit with videos has had its first pass'); return; }
+  passAll = true; ui.toast(`First pass started on ${todo.length} units. Keep the field app open so Claude can answer`);
+  for (const u of todo) { if (!passAll) break; await firstPass(u, true); if (view === 'settings') renderSettings(); }
+  passAll = false; if (view === 'settings') renderSettings();
+}
+
+// ---------- What's left: every unit, and which of its four steps are done ----------
+const STACKS_ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17];
+let leftShow = 'all';
+function leftState(u) { const m = S.units[u] || {}; return { video: videosFor(u).length > 0, photos: shotsFor(u).length > 0, report: !!m.pdfAt, uploaded: !!m.pdfExported }; }
+function leftSheet() {
+  const units = []; for (let f = FLOORS; f >= 1; f--) STACKS_ALL.forEach(s => units.push(unitNum(f, s)));
+  const st = Object.fromEntries(units.map(u => [u, leftState(u)])), miss = k => units.filter(u => !st[u][k]).length;
+  const all4 = u => st[u].video && st[u].photos && st[u].report && st[u].uploaded;
+  const F = [['all', 'All'], ['video', 'No video ' + miss('video')], ['photos', 'No photos ' + miss('photos')], ['report', 'No report ' + miss('report')], ['uploaded', 'Not uploaded ' + miss('uploaded')]];
+  let g = '<span></span>' + STACKS_ALL.map(s => `<span class="lh">${s}</span>`).join('');
+  for (let f = FLOORS; f >= 1; f--) {
+    g += `<span class="lh">${f}</span>` + STACKS_ALL.map(s => { const u = unitNum(f, s), x = st[u], dim = leftShow !== 'all' && x[leftShow];
+      return `<button class="lcell${all4(u) ? ' done' : ''}${dim ? ' dim' : ''}" data-lu="${u}" aria-label="Unit ${u}"><i class="${x.video ? 'on' : ''}"></i><i class="${x.photos ? 'on' : ''}"></i><i class="${x.report ? 'on' : ''}"></i><i class="${x.uploaded ? 'on' : ''}"></i></button>`; }).join('');
+  }
+  modal(`<h3>What's left</h3><p class="small muted">${units.length} units · ${units.filter(all4).length} with all four · ${units.length - miss('video')} have video · ${units.length - miss('report')} reports made</p>
+    <div class="row wrap lflt">${F.map(([k, l]) => `<button class="chip${leftShow === k ? ' on' : ''}" data-lf="${k}">${l}</button>`).join('')}</div>
+    <div class="lgrid">${g}</div>
+    <p class="small muted lkey"><i class="on"></i>video <i class="on"></i>photos <i class="on"></i>report made <i class="on"></i>saved to your folder · four squares per unit, in that order · green outline = all four</p>
+    <p class="small muted">Rows are floors ${FLOORS} to 1, columns are stacks. Tap a unit to open it.</p>
+    <div class="bar"><span class="grow"></span><button data-x>Close</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.lf) { leftShow = b.dataset.lf; leftSheet(); return; }
+    closeModal();
+    if (b.dataset.lu) { ui.showView('building'); selUnit = b.dataset.lu; selDrop = null; if (building) { building.select(selUnit); building.flyToUnit(selUnit); } renderUnitCard(); }
+  });
+}
+$('b-left').addEventListener('click', leftSheet);
+
 async function aiPoll(loud) {
   if (!aiPending().length) { if (loud) ui.toast('Nothing waiting on Claude'); return; }
   const n = await collect(applyAnswer);

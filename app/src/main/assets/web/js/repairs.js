@@ -1,5 +1,5 @@
 // Repair records: the editor sheet (code, stage, size, photos, notes) and measuring on a photo.
-import { S, save, uid, esc, today, on, codes, codeOf, stagesList, stageIdx, stageColor, qtyFor, round2, sizeText, nextRepairNum, stackOf, floorOf } from './state.js';
+import { S, save, uid, esc, today, on, codes, codeOf, stagesList, stageIdx, stageColor, qtyFor, round2, sizeText, nextRepairNum, stackOf, floorOf, shotsFor } from './state.js';
 import { N, fileUrl } from './native.js';
 import { SURFACES } from './unitview.js';
 
@@ -16,6 +16,35 @@ export function newRepair({ unit, drop, pos }) {
 const fmtQty = r => { const q = qtyFor(r), c = codeOf(r.item); return q ? round2(q) + ' ' + (c ? c.unit : '') : ''; };
 
 /** The editor sheet for one repair. ui: {modal, closeModal, toast, changed}. */
+// ----- before and after -----
+const shotRel = s => s.final || s.out || s.file || s.raw || '';
+const fmtD = d => { const t = Date.parse(d); return isNaN(t) ? '' : new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+/** The pair shown side by side: the chosen (or first) before photo and the chosen (or last) after photo. */
+export function pairOf(r) {
+  const b = (r.photos && r.photos.before) || [], a = (r.photos && r.photos.after) || [], c = r.cmp || {};
+  return { before: b[Math.min(c.before || 0, b.length - 1)] || '', after: a[c.after != null ? Math.min(c.after, a.length - 1) : a.length - 1] || '' };
+}
+function compare(r) {
+  const p = pairOf(r); if (!p.before && !p.after) return '';
+  const st = stagesList(), first = st.map(([k]) => r.st && r.st[k] && r.st[k].date).find(Boolean), last = st.map(([k]) => r.st && r.st[k] && r.st[k].date).filter(Boolean).pop();
+  const side = (rel, lab, k) => rel ? `<div class="ba-s"><img src="${esc(fileUrl(rel))}" alt="${lab}"><span class="ba-l">${lab}</span></div>` : `<div class="ba-s ba-none"><span>${k === 'after' ? 'After photo goes here' : 'No before photo yet'}</span><span class="ba-l">${lab}</span></div>`;
+  const n = k => ((r.photos || {})[k] || []).length;
+  const pickers = k => n(k) > 1 ? `<span class="small muted">${k}: </span>` + r.photos[k].map((x, i) => `<button class="chip${pairOf(r)[k] === x ? ' on' : ''}" data-cmpuse="${k}:${i}">${i + 1}</button>`).join('') : '';
+  return `<div class="ba">${side(p.before, 'BEFORE' + (first ? ' · ' + esc(fmtD(first)) : ''), 'before')}${side(p.after, 'AFTER' + (p.after && last ? ' · ' + esc(fmtD(last)) : ''), 'after')}</div>
+    ${n('before') > 1 || n('after') > 1 ? `<div class="row wrap ba-pick">${pickers('before')} ${pickers('after')}</div>` : ''}`;
+}
+/** Pick one of the unit's pre-existing photos as this repair's "before". */
+function pickBefore(ui, r, id) {
+  const shots = shotsFor(r.unit).filter(shotRel);
+  ui.modal(`<h3>Before photo · Unit ${esc(r.unit)}</h3><p class="small muted">Pre-existing photos of this unit. Tap the one that shows this spot.</p>
+    <div class="ba-grid">${shots.map(s => `<button data-s="${esc(s.id)}"><img src="${esc(fileUrl(shotRel(s)))}" alt=""><span class="small">${esc((s.note || '').slice(0, 60) || 'Photo ' + (s.seq || ''))}</span></button>`).join('')}</div>
+    <div class="bar"><span class="grow"></span><button data-x>Back</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.s) { const s = S.shots[b.dataset.s], rel = s && shotRel(s); if (rel && !r.photos.before.includes(rel)) { r.photos.before.push(rel); r.cmp = r.cmp || {}; r.cmp.before = r.photos.before.length - 1; r.updated = Date.now(); save(); ui.changed(); } }
+    editRepair(ui, id);
+  });
+}
+
 export function editRepair(ui, id, { fresh } = {}) {
   const r = S.repairs[id]; if (!r) return;
   r.photos = r.photos || { before: [], during: [], after: [] };
@@ -40,8 +69,10 @@ export function editRepair(ui, id, { fresh } = {}) {
     </div>
     <p class="rp-size" id="rp-size">${esc(sizeText(r) || 'Type the size, or measure it on a photo')}${fmtQty(r) ? ' · <b>' + esc(fmtQty(r)) + '</b> for the quantities' : ''}</p>
     ${on('measure') ? '<div class="bar tight"><button data-measure>Measure on photo</button></div>' : ''}
+    ${compare(r)}
     <div class="rp-photos">${['before', 'during', 'after'].map(k => `<div><div class="rp-ph-h">${k[0].toUpperCase() + k.slice(1)}</div><div class="rp-ths">${thumbs(k)}</div>
-      <div class="row"><button data-cam="${k}" aria-label="Camera">Camera</button><button data-gal="${k}" aria-label="Gallery">Gallery</button></div></div>`).join('')}</div>
+      <div class="row"><button data-cam="${k}" aria-label="Camera">Camera</button><button data-gal="${k}" aria-label="Gallery">Gallery</button></div>
+      ${k === 'before' && r.unit && shotsFor(r.unit).some(shotRel) ? '<div class="row"><button data-pre>From this unit\'s photos</button></div>' : ''}</div>`).join('')}</div>
     <div class="field"><label>Notes</label><textarea id="rp-notes" rows="2">${esc(r.notes || '')}</textarea></div>
     <div class="sw"><span>Previous contractor's repair</span><button class="tog${r.prev ? ' on' : ''}" data-prev aria-label="Previous contractor"></button></div>
     <div class="bar"><button class="danger" data-del>Delete</button><span class="grow"></span><button class="go" data-ok>Done</button></div>`, async e => {
@@ -56,6 +87,8 @@ export function editRepair(ui, id, { fresh } = {}) {
       touch(); editRepair(ui, id); return;
     }
     if ('prev' in b.dataset) { r.prev = !r.prev; touch(); editRepair(ui, id); return; }
+    if ('pre' in b.dataset) { pickBefore(ui, r, id); return; }
+    if (b.dataset.cmpuse) { const [k, i] = b.dataset.cmpuse.split(':'); r.cmp = r.cmp || {}; r.cmp[k] = +i; touch(); editRepair(ui, id); return; }
     if (b.dataset.cam || b.dataset.gal) {
       const k = b.dataset.cam || b.dataset.gal;
       try {

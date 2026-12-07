@@ -120,6 +120,11 @@ Read this first and open only the files the task touches.
   No copy yet) and a ⋮ menu (`videoSheet`: delete its copy, make it again, move to Trash). Filter chips All / Ready / Not ready (`vidShow`).
   `Bridge.delProxies(idsJson)` deletes copies per video; `PrepService.status().sizes` gives each copy's size. Settings: delete the copies of
   units marked Done (`doneCopies`). Emptying Trash also removes the copies.
+- fg-36: Claude first pass (`firstPass(u)` in app.js: grabs up to 36 frames per video, drops look-alikes with `frameSig`, sends 4 per
+  request as kind `pass`; answers `{picks:[{i, note, type}]}` land in `S.passes[u].picks`; `passSheet` = Keep / Edit / Skip; Keep makes a
+  normal shot with the note). Before and after on a repair (`compare`, `pairOf`, `pickBefore` in repairs.js; `r.cmp` = chosen photos).
+  What's left (`leftSheet`, button `b-left`: video / photos / report made / saved, per unit). Stage legend with counts that filters the
+  model (`setStageFilter`) and a Play button on the replay; repairs follow the replay date (`stageAt` in building.js).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
@@ -134,6 +139,8 @@ Read this first and open only the files the task touches.
   `rep` {st none/wall/new/done, up, in, down, notes} and `scr.st` can be `back` (reinstalled, `scr.back`). Rule: shutters taken off are never
   put back by D R; screens are; a weather wall stands in while a slider or window is replaced. The sync file carries them as `openings`
   [{unit, area, drop (field id), door, shut, scr, rep}]; the tablet shows them on the unit card, the model and the unit PDF (`openingLines`).
+- v82: the helper also answers kind `pass` (first pass: numbered frames in, `{picks:[{i, note, type}]}` out; it waits until every
+  picture of a request has uploaded so the numbering matches).
 - "Claude helper for the tablet" (same card): every 90 s while open with sync on, answers FG requests with `sample.json`.
 - v79: `SITE_LOOK` (what the building, shutters, spray marks, shoring and rigging look like, learned from the job photos) goes into photo
   sorting (`aiContext`) and the helper's note/summary prompts; the tag prompt knows blue marks "D6 / 4 / A" = drop, floor, balcony letter

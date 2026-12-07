@@ -528,7 +528,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     let pw = Math.max(.7, Math.min(g.w - .6, r.shape && r.shape.w ? +r.shape.w : L || 1.3)), ph = line ? .32 : Math.max(.7, Math.min(FLOOR_H - 1.5, r.shape && r.shape.h ? +r.shape.h : Wd || 1.3));
     if (s === 'edge') ph = Math.min(ph, .62);
     if (yaw || rx) pw = Math.min(pw, 5), ph = Math.min(ph, yaw ? 3.4 : 5);
-    const hex = repairColor(r), geo = plane(pw, ph), ud = { ...g.ud, repair: r.id };
+    const hex = stageColor(stageAt(r), stagesList().length), geo = plane(pw, ph), ud = { ...g.ud, repair: r.id };
     const place = (o, a, ot, yv) => { o.position.set(g.cx + g.ux * a + g.nx * ot, g.base + yv, g.cz + g.uz * a + g.nz * ot); return o; };
     const m = place(new THREE.Mesh(geo, repMat(hex, exact)), along, out, y);
     m.rotation.order = 'YXZ'; m.rotation.y = g.rot + yaw; m.rotation.x = rx; m.userData = ud; m.renderOrder = 3; repMarks.add(m);
@@ -542,7 +542,14 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   }
   const windGroup = new THREE.Group(); scene.add(windGroup);
   const tileMats = {};
-  let style = 'realistic', viewMode = 'status', selected = null, setupMode = false, stageMode = false, cutFloor = FLOORS, replayAt = null;
+  let style = 'realistic', viewMode = 'status', selected = null, setupMode = false, stageMode = false, cutFloor = FLOORS, replayAt = null, repStage = null;
+  // the stage a repair had reached on the replay date (today when not replaying); -2 = it didn't exist yet
+  const stageAt = r => {
+    if (replayAt == null) return stageIdx(r);
+    let n = -2;
+    stagesList().forEach(([k], i) => { const e = r.st && r.st[k]; if (e && (!e.date || Date.parse(e.date) <= replayAt)) n = i; });
+    return n === -2 && (r.created || 0) <= replayAt && stageIdx(r) < 0 ? -1 : n;
+  };
   const tmat = (hex, glow) => {
     const k = hex + (glow ? 'g' : '') + style;
     if (!tileMats[k]) { tileMats[k] = new THREE.MeshStandardMaterial({ color: hex, roughness: .6, emissive: glow || style === 'night' ? hex : 0x000000, emissiveIntensity: style === 'night' ? .55 : glow ? .35 : 0 }); envDim(tileMats[k]); }
@@ -671,7 +678,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
             }
           }
           if (showRep && unit) {
-            const mine = repairsFor(unit).filter(r => !drawnRep.has(r.id) && (String(r.drop || '') === String(drop) || !dropsForUnit(unit).map(String).includes(String(r.drop || ''))));
+            const mine = repairsFor(unit).filter(r => !drawnRep.has(r.id) && stageAt(r) > -2 && (repStage == null || stageAt(r) === repStage) && (String(r.drop || '') === String(drop) || !dropsForUnit(unit).map(String).includes(String(r.drop || ''))));
             if (mine.length) {
               const bt = balcony ? balconyFor(unit, drop) : null;
               const g = { cx, cz, ux, uz, nx, nz, base, rot, w, balcony, ud, sgn: ux * nz - uz * nx >= 0 ? 1 : -1, Wsrc: bt ? +bt.width || 14 : Math.max(8, w + 1.2), Dsrc: balcony ? (bt && +bt.depth) || 6 : 0 };
@@ -979,6 +986,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     onQuality(fn) { onQuality = fn; },
     setCutaway(n) { cutFloor = n; rebuild(); poke(); },
     setReplay(ms) { replayAt = ms; rebuild(); poke(); },
+    setStageFilter(i) { repStage = i; rebuild(); poke(); },
     setWind(w) { wind = w; buildWind(); poke(); },
     sunNow() { updateSun(); poke(); },
     /** Put the camera somewhere (for stills and tests). */
