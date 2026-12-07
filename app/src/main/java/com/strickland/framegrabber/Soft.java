@@ -48,6 +48,26 @@ final class Soft {
     }
     static void resume() { cancelled = false; }
 
+    /** Runs FFmpeg and returns everything it printed (for -filters, -version and the like). */
+    static String ask(String... args) {
+        synchronized (ONE) {
+            try { String o = FFmpegKit.executeWithArguments(args).getOutput(); return o == null ? "" : o; }
+            catch (Throwable t) { return "failed: " + t.getMessage(); }
+        }
+    }
+
+    /** Times one FFmpeg run for the tablet test: seconds taken. Throws with FFmpeg's last lines when it fails or passes the limit. */
+    static double time(List<String> args, long limitSec) throws Exception {
+        lastFrames = 0;
+        long t0 = System.currentTimeMillis();
+        exec(args, 0, null, limitSec);
+        return (System.currentTimeMillis() - t0) / 1000.0;
+    }
+    static int framesSeen() { return lastFrames; }
+    static String in(Context ctx, Uri uri) { return input(ctx, uri); }
+    static String pipeNew(Context ctx) { return FFmpegKitConfig.registerNewFFmpegPipe(ctx); }
+    static void pipeClose(String p) { try { FFmpegKitConfig.closeFFmpegPipe(p); } catch (Throwable ignored) {} }
+
     private static String input(Context ctx, Uri uri) {
         if ("file".equals(uri.getScheme())) return uri.getPath();
         return FFmpegKitConfig.getSafParameterForRead(ctx, uri);

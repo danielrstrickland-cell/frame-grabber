@@ -129,6 +129,15 @@ Read this first and open only the files the task touches.
   `S.units[u].sigs` [{what, who, name, at, rel}], printed by `Pdfs.signatures` as a last page from `data.signatures`); search
   (`searchSheet`, button `top-search`: photos, repairs, units, videos); daily log (`dailyLines()` in state.js, `dailySoon()` in sync.js
   writes "Frame Grabber daily.json" to Drive `App sync` when the day's lines change).
+- fg-38: full tablet test (Settings > Videos and markup, button `s-ttest`; `js/tabtest.js` `runTabletTest(say, bld)`, Java `Probe`,
+  `Bridge.tabletTest(cb, part, argJson)` parts device / codecs / storage / drive / video, progress event `ttest`). Measures only, changes no
+  setting: chip, GPU caps and WebGPU, every HEVC/AVC codec, storage write speed (app storage, SD card), folder listing, Drive speed, the
+  model (`bench()` in building.js: ms a frame per style x quality, far and close, plus shadows off / shadow drawn once / pixel ratio 1, 1.5, 2),
+  and for one 1080p and one 4K HDR video: each tablet decoder asked directly (`decodeTry`), FFmpeg decode alone / every other frame / threads,
+  each way of converting the picture (now; no colour matrix; zscale and colorspace when the build has them), raw 10-bit pictures through a
+  pipe to the app (sizes the route where the graphics chip converts), and H.264 and 8-bit HEVC test copies played back on the tablet's
+  decoders. Result: `S.tabletTest` (so it is in the Drive backup) and Drive `App sync/Frame Grabber tablet test.json`; `summary(R)` = plain lines.
+  Research behind the next builds: `reports/Frame Grabber quality and backend.md` in the dev workspace (not in the repo).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

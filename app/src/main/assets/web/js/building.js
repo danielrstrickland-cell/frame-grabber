@@ -927,11 +927,12 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   controls.addEventListener('start', () => { controls.autoRotate = false; lastTouch = performance.now(); });
   controls.addEventListener('end', () => { lastTouch = performance.now(); });
   let frames = 0, tAcc = 0, lastT = performance.now(), slowRun = 0, fastRun = 0, running = true;
+  let benching = false; // the tablet test is timing frames: the usual loop stays out of the way
   const clock = new THREE.Clock();
   function loop() {
     if (!running) return;
     requestAnimationFrame(loop);
-    if (!host.offsetParent) return;
+    if (!host.offsetParent || benching) return;
     const now = performance.now(), dt = now - lastT; lastT = now;
     const idle = now - lastPoke > 4000;
     // idle and nothing moving: a few frames a second is plenty
@@ -989,6 +990,54 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     setStageFilter(i) { repStage = i; rebuild(); poke(); },
     setWind(w) { wind = w; buildWind(); poke(); },
     sunNow() { updateSun(); poke(); },
+    /**
+     * Tablet test: how long one frame of the model takes with each look and quality, from far and from close. After each
+     * frame one pixel is read back, so the time includes the graphics chip finishing its work. Puts everything back after.
+     */
+    async bench(step) {
+      const gl = renderer.getContext(), px = new Uint8Array(4), out = [];
+      const keep = { style, level, autoQ, p: camera.position.clone(), t: controls.target.clone(), rot: controls.autoRotate };
+      const frame = () => { waterUni.t.value += .016; renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); };
+      const time = n => { const t0 = performance.now(); for (let i = 0; i < n; i++) frame(); return (performance.now() - t0) / n; };
+      const views = { far: [[-250, 210, 300], [0, 18, 0]], close: [[-128, 34, -52], [-60, 30, -34]] };
+      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      const one = (label, extra) => {
+        for (const [vn, [p, t]] of Object.entries(views)) {
+          camera.position.set(p[0], p[1], p[2]); controls.target.set(t[0], t[1], t[2]); controls.update();
+          time(3); // first frames compile shaders and fill the shadow map
+          const ms = time(10), i = renderer.info.render;
+          renderer.getDrawingBufferSize(size);
+          out.push(Object.assign({ what: label, view: vn, ms: Math.round(ms * 10) / 10, calls: i.calls, tris: i.triangles, px: size.x + 'x' + size.y }, extra || {}));
+        }
+      };
+      const pause = () => new Promise(r => setTimeout(r, 40));
+      autoQ = false; controls.autoRotate = false; benching = true;
+      try {
+        for (const st of ['clean', 'realistic', 'showcase']) for (let lv = 0; lv < 4; lv++) {
+          style = st; level = lv; applyStyle();
+          step && step(st + ' ' + QUALITY[lv]);
+          await pause();
+          one(st + ' ' + QUALITY[lv], { style: st, quality: QUALITY[lv] });
+        }
+        // what each part costs, on the showcase look at high quality
+        style = 'showcase'; level = 2; applyStyle(); await pause();
+        step && step('shadows');
+        renderer.shadowMap.autoUpdate = false; one('showcase high, shadow drawn once');
+        renderer.shadowMap.autoUpdate = true;
+        renderer.shadowMap.enabled = false; sun.castShadow = false; scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
+        one('showcase high, no shadows');
+        for (const pr of [1, 1.5, 2]) {
+          level = 2; applyQuality(); renderer.setPixelRatio(pr); resize(); await pause();
+          step && step('sharpness ' + pr);
+          one('showcase high, pixel ratio ' + pr);
+        }
+      } finally {
+        renderer.shadowMap.autoUpdate = true; benching = false;
+        style = keep.style; level = keep.level; autoQ = keep.autoQ; applyStyle();
+        camera.position.copy(keep.p); controls.target.copy(keep.t); controls.autoRotate = keep.rot; poke();
+      }
+      return out;
+    },
     /** Put the camera somewhere (for stills and tests). */
     lookFrom(p, t) { controls.autoRotate = false; lastTouch = performance.now() + 1e9; camera.position.set(p[0], p[1], p[2]); controls.target.set(t[0], t[1], t[2]); poke(); },
     resetView() { flyTo(new THREE.Vector3(0, 18, 0), new THREE.Vector3(-250, 210, 300)); },

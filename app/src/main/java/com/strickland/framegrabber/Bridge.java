@@ -713,6 +713,25 @@ public class Bridge {
 
     @JavascriptInterface public void prepStatus(String cb) { bg(io, cb, () -> PrepService.status(act)); }
 
+    /** The full tablet test (Settings), one part at a time: device, codecs, storage, drive, video. Measures only; changes no setting. */
+    @JavascriptInterface public void tabletTest(String cb, String part, String argJson) {
+        bg(io, cb, () -> {
+            JSONObject a = new JSONObject(argJson == null || argJson.isEmpty() ? "{}" : argJson);
+            if ("device".equals(part)) return Probe.device(act);
+            if ("codecs".equals(part)) return Probe.codecs();
+            if ("storage".equals(part)) return Probe.storage(act);
+            if ("drive".equals(part)) return Probe.drive(act, a.optString("email"), a.optString("root"));
+            if ("video".equals(part)) {
+                PrepService.hold(act); // keeps going with the screen off
+                try {
+                    return Probe.video(act.getApplicationContext(), Uri.parse(a.getString("uri")), a.optLong("durMs"), a.optDouble("fps", 60),
+                            t -> act.event("ttest", JSONObject.quote(t)));
+                } finally { PrepService.release(); }
+            }
+            throw new Exception("unknown part " + part);
+        });
+    }
+
     /** Forgets what the speed tests found, so the next copy of each kind of video tests again. */
     @JavascriptInterface public void tuneReset(String cb) { bg(io, cb, () -> { Soft.forget(act); return PrepService.status(act); }); }
 

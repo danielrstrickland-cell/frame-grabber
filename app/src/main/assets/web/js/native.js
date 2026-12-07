@@ -92,6 +92,7 @@ export const N = {
   clearProxies: () => call('clearProxies'),
   delProxies: ids => call('delProxies', JSON.stringify(ids)),
   tuneReset: () => call('tuneReset'),
+  tabletTest: (part, arg) => call('tabletTest', part, JSON.stringify(arg || {})),
   notifSettings: () => { if (hasNative) window.Native.notifSettings(); },
   driveTake: (email, root, folders, prefix) => call('driveTake', email || '', root, JSON.stringify(folders), prefix),
   driveTrash: (email, root, folders, prefix) => call('driveTrash', email || '', root, JSON.stringify(folders), prefix),
@@ -171,6 +172,21 @@ const mock = {
   prepStop(id) { mockPrep.running = false; mockPrep.note = 'Stopped'; done(id, JSON.parse(JSON.stringify(mockPrep))); },
   prepStatus(id) { done(id, JSON.parse(JSON.stringify(mockPrep))); },
   tuneReset(id) { mockPrep.learned = {}; done(id, JSON.parse(JSON.stringify(mockPrep))); },
+  tabletTest(id, part) {
+    const run = (name, s) => ({ name, s, frames: 120 });
+    const r = {
+      device: { maker: 'Browser', model: 'mock tablet', socMaker: 'Mock', soc: 'M1', ramGb: 8, android: '15', cores: 8 },
+      codecs: [{ name: 'c2.mock.hevc.decoder', type: 'video/hevc', enc: false, hw: true, main10: true }],
+      storage: [{ kind: 'app storage', freeGb: 60, totalGb: 128, writeMbs: 180, readMbs: 400 }, { kind: 'SD card', freeGb: 40, totalGb: 256, writeMbs: 28, readMbs: 80 }],
+      drive: { tokenMs: 200, listMs: 350, folders: 6, upMbps: 14.2, downMbps: 38.5 },
+      video: { sampleS: 4, skipWorks: true, filters: { zscale: false }, ownDecoders: [{ asked: 'c2.mock.hevc.decoder', ok: false, err: 'mock' }],
+        runs: [run('decode', 6.4), run('decode, every other frame', 3.5), run('convert: as the app does now', 31), run('convert: resize, colours left as they are', 9.2),
+          run('decode, raw pictures handed to the app', 4.1), run('whole copy, H.264', 33)],
+        copiesPlay: [{ file: 'H.264 copy', ok: true }, { file: 'HEVC 8-bit copy', ok: true }] },
+    }[part];
+    if (part === 'video') setTimeout(() => window.__nativeEvent('ttest', 'decode'), 200);
+    r ? done(id, r, part === 'video' ? 900 : 150) : setTimeout(() => window.__nativeCb(id, false, 'unknown part'), 50);
+  },
   clearProxies(id) { const n = mockPrep.used; mockPrep.used = 0; done(id, n); },
   delProxies(id, json) { const n = JSON.parse(json).length * 4e7; mockPrep.used = Math.max(0, (mockPrep.used || 0) - n); done(id, n); },
   inspect(id) { done(id, { size: 0, boxes: [], tracks: [] }); },

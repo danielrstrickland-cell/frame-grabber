@@ -9,6 +9,7 @@ import * as planMod from './plan.js';
 import { pull, pushSoon, dailySoon } from './sync.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
+import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
 
 const $ = id => document.getElementById(id);
 loadState();
@@ -795,6 +796,14 @@ function prepHtml() {
     ${doneCopies().length ? `<button id="s-prepdone">Delete copies of finished units (${doneCopies().length} video${doneCopies().length > 1 ? 's' : ''})</button>` : ''}
     ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
 }
+// the full tablet test: a Run button, the step it is on, and the last result in plain lines
+function ttestHtml() {
+  if (testRunning()) return `<p class="small"><b>◐ Testing:</b> ${esc(testLine() || 'starting')}</p><p class="muted small">Leave this screen open until it finishes.</p>`;
+  const R = S.tabletTest;
+  return `<div class="row wrap"><button id="s-ttest">${R ? 'Run the test again' : 'Run the full test'}</button></div>`
+    + (R ? `<p class="small"><b>Last run ${esc(fmtDate(Date.parse(R.at)))}</b> · took ${esc(R.tookMin)} min · ${R.sent === false ? 'kept on the tablet (Drive is not connected)' : 'sent to Drive'}</p><ul class="small">${testSummary(R).map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : '');
+}
+const paintTtest = () => { const el = $('ttest-card'); if (el) el.innerHTML = ttestHtml(); };
 // what the tablet's own speed tests found, per kind of video
 function learnedHtml() {
   const L = Object.entries((prep || {}).learned || {});
@@ -909,6 +918,8 @@ function renderSettings() {
     <div class="card"><h3>Playback copy quality</h3><p class="muted small">iPhone HDR videos can't be decoded by this tablet's chip, so the app makes a copy to play. Sharper copies take longer to make; each video is only copied once. Grab photo always uses the original at full size, whatever you pick here.</p>
     <div class="row wrap">${[['quick', 'Quick · 720p'], ['sharp', 'Sharp · 1080p'], ['full', 'Full · 1080p, every frame (slowest)']].map(([k, l]) => `<button data-copyq="${k}" class="${(st.copyQuality || 'sharp') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="card"><h3>Prepare all videos</h3><div id="prep-card">${prepHtml() + learnedHtml()}</div></div>
+    <div class="card"><h3>Full tablet test</h3><p class="muted small">Run it once, plugged in, with the screen on: about 15 to 20 minutes. It times the 3D model, the video decoders and every way of making copies, storage and Drive, and saves the numbers to Drive so the app can be set up for this tablet. It changes no setting by itself.</p>
+    <div id="ttest-card">${ttestHtml()}</div></div>
     <div class="card"><h3>Video players</h3><p class="muted small">Each video tries several ways to play: the web player, the phone's own player (hardware, then software decoder), and playback copies. The way that works is remembered for that kind of file.</p>
     ${Object.keys(st.playback || {}).length ? `<ul class="small">${Object.entries(st.playback).map(([k, w]) => `<li>${esc(k.replace('video/', '').toUpperCase())}: ${esc({ web: 'web player', phone: "phone's player", phoneSw: "phone's player, software", copy: 'full 1080p copy', copySharp: 'sharp 1080p copy', copy720: 'quick 720p copy', copyM3: 'copy, second way', phoneCopy: "copy in the phone's player" }[w] || w)}</li>`).join('')}</ul>` : '<p class="muted small">Nothing learned yet.</p>'}
     <button id="s-players">Forget and try them all again</button></div>
@@ -1033,6 +1044,16 @@ $('settings').addEventListener('click', async e => {
     return;
   }
   if (b.id === 's-notif') { N.notifSettings(); return; }
+  if (b.id === 's-ttest') {
+    if (testRunning()) return;
+    if (prepNow && prepNow.running) { ui.toast('Wait for Prepare all videos to finish (or stop it) first'); return; }
+    const p = runTabletTest(paintTtest, window.__bld);
+    paintTtest();
+    try { const R = await p; ui.toast(`Tablet test done in ${R.tookMin} min` + (R.sent === false ? '' : ': results sent to Drive')); }
+    catch (x) { ui.toast('The test stopped: ' + x.message); logEvent('test', 'tablet test stopped: ' + x.message); }
+    paintTtest();
+    return;
+  }
   if (b.id === 's-tune') { try { applyPrep(await N.tuneReset()); ui.toast('The next long video of each kind gets tested again'); } catch (x) {} return; }
   if (b.id === 's-prepdone') {
     const vs = doneCopies();
