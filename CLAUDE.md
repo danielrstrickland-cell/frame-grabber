@@ -100,6 +100,14 @@ Read this first and open only the files the task touches.
   badge that grows with distance (`sizeBadges`). No pin = surface guessed from the text (`guessSurface`), dashed outline. Tap → `onRepair`.
   Shutters and weather walls come from the field app (`openingsFor`): shutters only where "In place", plywood (`plyMat`) while a weather
   wall is up; the one-in-four scatter is only used until a sync file carries `openings`.
+  IN PROGRESS on branch `visual-wip` (not released; owner said yes to all five visual upgrades and wants high realism, checked against
+  his photos and videos): facade condition per drop in showcase. `peelTex` (generated flake decals, 4 levels), `paintOf(drop)` reads
+  `S.settings.dropPaint[drop]` 0..3 (no UI yet; the owner says ONLY Drops 1-5 have peeling paint, the rest of the building is clean),
+  `dropCond(drop)` done/work/asfound from repairs (done = clean wall), gray `patches`, `window.__bld.demoCond(cond, paint)` for stills.
+  Decals are on window walls only (balcony drops 1 and 2 get none yet). Tracing flake masks straight from a facade photo failed (windows,
+  shutters and perspective end up in the mask): it needs straight-on wall photos. Still to do: UI to set paint per drop (default 1-5),
+  guided tour (stops mocked: site, west side, active drop, over the roof), textures from photos, field app look, report cover.
+  Mockups shown: scratch renders with `shot6.py`-style Playwright stills (view k = [-170,34,-78] -> [-62,27,-66], hour 16).
 - `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
   walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
 - `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.

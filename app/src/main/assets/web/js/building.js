@@ -160,9 +160,40 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const unitBox = new THREE.BoxGeometry(1, 1, 1), dummy = new THREE.Object3D();
   const detail = new THREE.Group(); scene.add(detail);
   const trimMat = new THREE.MeshStandardMaterial({ color: 0xf6f3ec, roughness: .9 }), bladeMat = new THREE.MeshStandardMaterial({ color: 0xeeeae2, roughness: .55, metalness: .25 });
-  function setDetail(trims, blades) {
+  // ----- the facade as it stands: peeling paint where nothing has been done, old gray patches, clean white where a drop is finished -----
+  function peelTex(seed, lo, hi) {
+    // where on the wall the paint has let go (broad areas), then the flakes themselves (small, ragged, clustered)
+    const area = wrapNoise(4, seed), mid = wrapNoise(17, seed * 7 + 3), fine = wrapNoise(61, seed * 13 + 1), tone = wrapNoise(9, seed * 5 + 2), size = 512;
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const g = c.getContext('2d'), img = g.createImageData(size, size), d = img.data;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const u = x / size, v = y / size, i = (y * size + x) * 4;
+      let a = (area(u, v) + (v > .55 ? (v - .55) * .5 : 0) - lo) / (hi - lo); a = a < 0 ? 0 : a > 1 ? 1 : a; a = a * a * (3 - 2 * a); // worse low on the wall
+      const flakes = mid(u, v) * .62 + fine(u, v) * .38, t = .86 - a * .56;
+      if (flakes < t) { d[i + 3] = 0; continue; }
+      const edge = flakes < t + .014, k = fine(u * 2.3 + .4, v * 2.3), base = edge ? 92 : 132 + tone(u, v) * 30 + k * 26; // shadow under the paint edge, then weathered gray stucco
+      d[i] = base + 7; d[i + 1] = base + 4; d[i + 2] = base - 5; d[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+    return new THREE.MeshStandardMaterial({ map: t, transparent: true, alphaTest: .5, roughness: 1, side: THREE.DoubleSide });
+  }
+  const peelMats = [peelTex(11, .66, .95), peelTex(29, .52, .88), peelTex(47, .4, .78), peelTex(83, .26, .66)]; // a little, some, a lot, most of the wall
+  const patchMat = new THREE.MeshStandardMaterial({ color: 0x8f8b84, roughness: 1 });       // a finished patch nobody painted yet
+  let demoCond = null, demoPaint = null; // for stills: {drop: 'done' | 'work' | 'asfound'} and {drop: 0..3}
+  /** How much paint had let go on this drop as found: 0 none (most of the building), 1 some, 2 a lot, 3 heavy. Set per drop. */
+  const paintOf = drop => +((demoPaint || (S.settings.dropPaint || {}))[drop] || 0);
+  /** done = every repair on the drop has reached the last stage; work = repairs under way; asfound = untouched. */
+  function dropCond(drop) {
+    if (demoCond && demoCond[drop]) return demoCond[drop];
+    const reps = Object.values(S.repairs).filter(r => !r.deleted && String(r.drop) === String(drop));
+    if (!reps.length) return 'asfound';
+    const last = stagesList().length - 1;
+    return reps.every(r => stageAt(r) >= last) ? 'done' : 'work';
+  }
+  function setDetail(trims, blades, peels, patches) {
     detail.children.slice().forEach(m => { detail.remove(m); m.dispose && m.dispose(); });
-    [[trims, trimMat, true], [blades, bladeMat, false]].forEach(([list, mat, cast]) => {
+    [[trims, trimMat, true], [blades, bladeMat, false], [patches || [], patchMat, false], ...(peels || []).map((l, i) => [l, peelMats[i], false])].forEach(([list, mat, cast]) => {
       if (!list.length) return;
       const im = new THREE.InstancedMesh(unitBox, mat, list.length);
       list.forEach((mx, i) => im.setMatrixAt(i, mx));
@@ -598,7 +629,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   function rebuild() {
     tiles.clear(); labels.clear(); pins.clear(); repMarks.clear(); repBadges = [];
     const drawnRep = new Set(), showRep = on('repairs') && (viewMode === 'status' || viewMode === 'repairs') && !setupMode && !stageMode;
-    const trims = [], blades = [];
+    const trims = [], blades = [], peels = [[], [], [], []], patches = [];
     Object.keys(unitSpots).forEach(k => delete unitSpots[k]);
     const stackSpots = {};
     Object.keys(DROPS).forEach(drop => {
@@ -626,7 +657,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
           const sel = selected === unit;
           // showcase with nothing to report: the building as it looks, no status colours
           const natural = style === 'showcase' && (viewMode === 'status' || viewMode === 'repairs') && !sel && !setupMode && !stageMode;
-          const showG = style === 'showcase';
+          const showG = style === 'showcase', cond = showG ? dropCond(drop) : 'done';
           // one instanced box: where it sits on this wall, its size, and a turn about the vertical
           const inst = (list, along, out, y, sx, sy, sz, yaw) => {
             dummy.position.set(cx + ux * along + nx * out, base + y, cz + uz * along + nz * out);
@@ -658,6 +689,13 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
             put(new THREE.Mesh(box(Math.max(.5, w - 1.2), .4, .55), railMat), 0, 5.35, 3.95); // white top rail
           } else {
             if (!natural) put(new THREE.Mesh(box(Math.max(.5, w), FLOOR_H - 2.2, .3), tmat(col, sel)), 0, .2, FLOOR_H / 2);
+            else if (showG && cond !== 'done' && f < FLOORS && paintOf(drop) > 0) {
+              // paint as found, only where this drop is recorded as peeling: uneven along the wall, worse low down
+              const lvl = Math.max(0, Math.min(3, paintOf(drop) - 1 + (hash % 3 === 0 ? -1 : 0) + (f <= 2 ? 1 : 0)));
+              if (!(paintOf(drop) === 1 && hash % 2)) inst(peels[lvl], 0, .05, FLOOR_H / 2, (hash % 2 ? -1 : 1) * w, FLOOR_H, .03);
+              // the previous contractor's patches: flat gray rectangles, mostly near the lower windows
+              if (f <= 3 && hash % 3 === 0) inst(patches, (hash % 7 - 3) * w / 9, .07, 1.2 + (hash % 5) * .9, 1.6 + (hash % 4) * .9, 1.4 + (hash % 3) * 1.3, .04);
+            }
             const cols = w > 14 ? 2 : 1, cw = Math.min(5.5, (w - 2) / cols - 1.2);
             for (let c = 0; c < cols; c++) {
               const along = cols === 1 ? 0 : (c === 0 ? -w / 4 : w / 4);
@@ -717,7 +755,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     roofStuff.visible = cutFloor >= FLOORS;
     clip.constant = cutFloor >= FLOORS ? 1000 : cutFloor * FLOOR_H - .05;
     buildRigs();
-    setDetail(style === 'showcase' ? trims : [], style === 'showcase' ? blades : []);
+    setDetail(style === 'showcase' ? trims : [], style === 'showcase' ? blades : [], style === 'showcase' ? peels : [], style === 'showcase' ? patches : []);
   }
 
   // ---------- swing stages ----------
@@ -990,6 +1028,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     setWind(w) { wind = w; buildWind(); poke(); },
     sunNow() { updateSun(); poke(); },
     /** Put the camera somewhere (for stills and tests). */
+    demoCond(m, paint) { demoCond = m; demoPaint = paint || null; rebuild(); poke(); },
     lookFrom(p, t) { controls.autoRotate = false; lastTouch = performance.now() + 1e9; camera.position.set(p[0], p[1], p[2]); controls.target.set(t[0], t[1], t[2]); poke(); },
     resetView() { flyTo(new THREE.Vector3(0, 18, 0), new THREE.Vector3(-250, 210, 300)); },
     /** A still of the building with this unit picked out, as a JPEG data URL. */
