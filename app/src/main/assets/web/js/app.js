@@ -6,7 +6,7 @@ import { newRepair, editRepair, repairRows } from './repairs.js';
 import { SURFACES } from './unitview.js';
 import { asBuilt, quantities, elevations } from './outputs.js';
 import * as planMod from './plan.js';
-import { pull, pushSoon, dailySoon } from './sync.js';
+import { pull, pushSoon, dailySoon, photosSoon } from './sync.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
 import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
@@ -31,7 +31,7 @@ const ui = {
     if (v === 'settings') renderSettings();
     try { setTimeout(() => editor.placeNative(), 0); } catch (e) {}
   },
-  changed() { dailySoon(); stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
+  changed() { dailySoon(); photosSoon(); stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
   pickUnit, confirm: confirmBox,
   modal: (h, f) => modal(h, f), closeModal: () => closeModal(),
 };

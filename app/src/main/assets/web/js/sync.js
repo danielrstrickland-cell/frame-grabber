@@ -125,6 +125,30 @@ export function dailySoon() {
     } catch (e) { console.warn('daily push', e); }
   }, 15000);
 }
+let photosTimer = null, photosSent = '';
+/** Saved photos with their unit and drop (read from the QR card): "Frame Grabber photos.json" for the field app. Metadata only, no pictures. */
+export function photosList() {
+  const dr = s => { const v = S.videos[s.videoId]; return (s.drop || (v && v.drop) || '') + ''; };
+  return Object.values(S.shots).filter(s => s.unit && s.saved && s.name).map(s => ({
+    id: s.id, unit: String(s.unit), stack: String(+String(s.unit).slice(-2)), floor: String(s.unit).length > 2 ? String(s.unit).slice(0, -2) : '',
+    drop: dr(s), name: s.name, folder: 'Stack ' + (+String(s.unit).slice(-2)) + '/Unit ' + s.unit, seq: s.seq || 0,
+    note: s.note || '', at: new Date(s.takenAt || s.created || Date.now()).toISOString(), uploaded: !!s.queued,
+  })).sort((a, b) => a.unit.localeCompare(b.unit) || a.seq - b.seq);
+}
+export function photosSoon() {
+  if (!on('sync') || !S.settings.drive.root) return;
+  clearTimeout(photosTimer);
+  photosTimer = setTimeout(async () => {
+    try {
+      const list = photosList(), key = list.length + '|' + list.map(p => p.id + p.uploaded + p.drop + p.note.length).join(',');
+      if (!list.length || key === photosSent || key === S.settings.sync.photosSent) return;
+      const body = JSON.stringify({ app: 'Frame Grabber', exported: new Date().toISOString(), photos: list });
+      const rel = await N.writeText('sync/Frame Grabber photos.json', body);
+      await queueDrive(rel, 'Frame Grabber photos.json', 'text/plain', [SYNC_FOLDER]);
+      photosSent = S.settings.sync.photosSent = key; save();
+    } catch (e) { console.warn('photos push', e); }
+  }, 20000);
+}
 let pushTimer = null;
 /** Queues the repairs file for Drive (a few seconds after the last change). */
 export function pushSoon() {

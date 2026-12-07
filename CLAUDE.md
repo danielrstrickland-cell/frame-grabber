@@ -115,6 +115,7 @@ Read this first and open only the files the task touches.
   tablet folder); writes "Frame Grabber repairs.json" back (text/plain) when switched on.
   `normalize()` must pass `openings` through (fg-34: it was dropped, so shutters and weather walls never reached the model); for a backup
   file it builds them from `collections.units`.
+- fg-45 `photosSoon()` / `photosList()` (sync.js, called from `ui.changed` in app.js): writes "Frame Grabber photos.json" to Drive `App sync` when the saved, unit-tagged photos change: {photos:[{id, unit, stack, floor, drop (from the QR card via the video), name, folder 'Stack N/Unit NNN', seq, note, at, uploaded}]}. Metadata only. The field app reads it (`pullTabPhotos`) and shows it on the unit view; the Building View never receives the notes.
 - `js/native.js` — bridge wrapper and the browser mock.
 - Duplicates: `Bridge.fingerprint` (size + SHA-1 of first/last MB) during rescan; `findDuplicates()` in state.js also
   matches same recording time + length. Copies get `dupOf`, are hidden and skipped by tag reading; Videos tab has
