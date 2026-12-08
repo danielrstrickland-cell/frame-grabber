@@ -980,12 +980,17 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   const ro = new ResizeObserver(resize); ro.observe(host);
   let lastPoke = performance.now();
   const poke = () => { lastPoke = performance.now(); };
-  controls.addEventListener('change', poke);
+  // the controls report tiny changes even at rest, so "moving" is judged from where the camera actually is (see loop)
+  const camLast = new THREE.Vector3(), camQ = new THREE.Quaternion();
   let lastTouch = 0;
   controls.addEventListener('start', () => { controls.autoRotate = false; lastTouch = performance.now(); });
   controls.addEventListener('end', () => { lastTouch = performance.now(); });
   let frames = 0, tAcc = 0, lastT = performance.now(), slowRun = 0, fastRun = 0, running = true;
   let benching = false; // the tablet test is timing frames: the usual loop stays out of the way
+  // sharp when still: the moving view runs at the quality tier's resolution; once the camera rests it is drawn again at the
+  // screen's full sharpness (the tablet test: full sharpness costs ~60 ms a frame, fine for a still picture, too slow to move)
+  let sharp = false, sharpFresh = false;
+  const basePR = () => Math.min(window.devicePixelRatio || 1, [1, 1.25, 1.6, 2][level]);
   const clock = new THREE.Clock();
   function loop() {
     if (!running) return;
@@ -995,6 +1000,10 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     const idle = now - lastPoke > 4000;
     // idle and nothing moving: a few frames a second is plenty
     if (idle && level < 2 && frames % 6) { frames++; return; }
+    const still = now - lastPoke > 700 && !fly && !controls.autoRotate;
+    if (still && !sharp && basePR() < (window.devicePixelRatio || 1)) { sharp = sharpFresh = true; renderer.setPixelRatio(window.devicePixelRatio || 1); resize(); }
+    else if (!still && sharp) { sharp = false; renderer.setPixelRatio(basePR()); resize(); }
+    if (sharp && !sharpFresh && frames % 12) { frames++; return; } // the still picture only needs the water to move now and then
     if (fly) {
       const k = Math.min(1, (now - fly.t0) / fly.ms), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
       controls.target.lerpVectors(fly.fromT, fly.toT, e); camera.position.lerpVectors(fly.fromP, fly.toP, e);
@@ -1009,10 +1018,13 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       if (controls.autoRotate) poke();
     }
     controls.update();
+    if (camera.position.distanceToSquared(camLast) > 4e-4 || 1 - Math.abs(camera.quaternion.dot(camQ)) > 1e-7) { // the glide's last crawl counts as still
+      camLast.copy(camera.position); camQ.copy(camera.quaternion); poke();
+    }
     if (repBadges.length) sizeBadges();
     renderer.render(scene, camera);
-    frames++;
-    if (autoQ && !idle) {
+    frames++; sharpFresh = false;
+    if (autoQ && !idle && !sharp) {
       tAcc += dt;
       if (frames % 60 === 0) {
         const avg = tAcc / 60; tAcc = 0;
@@ -1096,6 +1108,8 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       }
       return out;
     },
+    /** For tests: why the picture is or isn't in its sharp still mode. */
+    stillInfo() { return { cam: camera.position.toArray().map(v => +v.toFixed(2)), target: controls.target.toArray().map(v => +v.toFixed(2)), sharp, sinceMove: Math.round(performance.now() - lastPoke), turning: controls.autoRotate, flying: !!fly, pr: renderer.getPixelRatio() }; },
     /** For tests: how many visible meshes each top-level group holds (draw-call budget). */
     census() {
       const out = {};

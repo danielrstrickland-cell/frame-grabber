@@ -176,6 +176,13 @@ Read this first and open only the files the task touches.
   `S.stackMap[drop].stacks` when a drop has two). Building tab QR button (`cardsFor(drops)`, `printCards` in app.js): your drops
   first (today's `S.plan.drops` + drops with a stage up in `S.stageAt`), typed drops or units, or the whole building not printed yet;
   printed cards in `S.qrPrinted["drop|unit"]`. A drop with no stacks set (e.g. 28A) has no cards.
+- fg-45: (1) Claude requests (`ask` in claude.js) take pictures as a file or {rel, crop, label}; whole frames go at 1280 px (pass 1024),
+  close-ups are cut from the full-size frame (`imageB64(rel, max, crop)`, `around()`), labels ride in `data.pictures` (the helper's
+  prompts include the request data). Notes: whole frame + a close-up per circled finding (`notePictures`), or the middle. Tag: the
+  start frames + a close-up of the middle of frame 1. (Research: the artifact route shrinks images to ~1.2 MP.) (2) building.js
+  "sharp when still": movement is judged from the camera's real position each frame (the OrbitControls 'change' event fired at rest,
+  so idle never started); 0.7 s still = redraw at full device pixel ratio, then only every 12th frame; back to the tier's ratio on
+  movement; autoQ ignores sharp frames. `stillInfo()` for tests.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

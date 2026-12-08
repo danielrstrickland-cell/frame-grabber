@@ -8,18 +8,32 @@ export const AI_DIR = ['App sync', 'Claude requests'];
 export const pending = () => Object.entries(S.ai || {});
 const acct = () => { const d = S.settings.drive; return d.root ? d.root.account || d.active : ''; };
 
-function imageB64(rel, max = 1024) {
+/**
+ * A photo as base64 JPEG for Claude. The helper's model sees pictures at about 1.2 megapixels, so a whole frame is sent at
+ * 1280 px and fine detail (a hairline crack, a spray mark) goes as a separate close-up cut from the full-size frame.
+ * crop = [x0, y0, x1, y1] as fractions of the picture.
+ */
+function imageB64(rel, max = 1280, crop = null) {
   return new Promise((res, rej) => {
     const im = new Image();
     im.onload = () => {
-      const k = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
-      const c = document.createElement('canvas'); c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
-      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-      res(c.toDataURL('image/jpeg', .68).split(',')[1]);
+      const W = im.naturalWidth, H = im.naturalHeight;
+      const [x0, y0, x1, y1] = crop ? crop.map((v, i) => Math.max(0, Math.min(1, v)) * (i % 2 ? H : W)) : [0, 0, W, H];
+      const sw = Math.max(8, x1 - x0), sh = Math.max(8, y1 - y0), k = Math.min(1, max / Math.max(sw, sh));
+      const c = document.createElement('canvas'); c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+      c.getContext('2d').drawImage(im, x0, y0, sw, sh, 0, 0, c.width, c.height);
+      res(c.toDataURL('image/jpeg', .8).split(',')[1]);
     };
     im.onerror = () => rej(new Error('photo not readable'));
     im.src = fileUrl(rel);
   });
+}
+
+/** A close-up box around a spot (fractions), at least `min` of the picture on each side, kept inside the picture. */
+export function around(cx, cy, w, h, min = .3) {
+  const bw = Math.min(1, Math.max(min, w * 2.4)), bh = Math.min(1, Math.max(min, h * 2.4));
+  const x0 = Math.max(0, Math.min(1 - bw, cx - bw / 2)), y0 = Math.max(0, Math.min(1 - bh, cy - bh / 2));
+  return [x0, y0, x0 + bw, y0 + bh];
 }
 
 export const ready = () => on('claude') && !!S.settings.drive.root;
@@ -32,14 +46,18 @@ export async function ask(kind, ref, data, imageRels) {
   if (dupe) return dupe[0];
   const id = uid('q');
   // each photo goes up as its own small text file (base64 JPEG), so the request itself stays tiny
-  const images = [];
-  for (const rel of (imageRels || []).slice(0, 4)) {
+  // a picture is a file, or {rel, crop, label} for a close-up; the labels tell Claude what each picture is
+  const images = [], labels = [];
+  for (const it of (imageRels || []).slice(0, 4)) {
+    const pic = typeof it === 'string' ? { rel: it } : it;
     try {
-      const b64 = await imageB64(rel, 800), name = `FG request ${id} img${images.length + 1}.txt`;
+      const b64 = await imageB64(pic.rel, kind === 'pass' ? 1024 : 1280, pic.crop || null), name = `FG request ${id} img${images.length + 1}.txt`;
       await queueDrive(await N.writeText(`ai/${id}_${images.length + 1}.txt`, b64), name, 'text/plain', AI_DIR);
       images.push(name);
+      labels.push('picture ' + images.length + ': ' + (pic.label || (pic.crop ? 'close-up' : 'whole frame')));
     } catch (e) {}
   }
+  if (labels.some(l => !l.endsWith('whole frame'))) data = Object.assign({}, data, { pictures: labels });
   const req = { app: 'Frame Grabber', id, kind, ref, data, images, codes: codes().map(c => ({ id: c.id, name: c.name, unit: c.unit })), at: new Date().toISOString() };
   const rel = await N.writeText('ai/' + id + '.txt', JSON.stringify(req));
   await queueDrive(rel, 'FG request ' + id + '.json', 'text/plain', AI_DIR);

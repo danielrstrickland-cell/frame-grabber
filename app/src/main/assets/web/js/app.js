@@ -1,5 +1,5 @@
 import { findDuplicates, logEvent, codeOf, openingLines, stageIdx, unitNum, dailyLines } from './state.js';
-import { ask, collect, pending as aiPending, ready as aiReady } from './claude.js';
+import { ask, collect, pending as aiPending, ready as aiReady, around as aroundBox } from './claude.js';
 import { S, loadState, save, replaceState, queueDrive, uid, knownUnits, unitMeta, unitStatus, shotsFor, videosFor, calloutsFor, regroup, fmtDate, fmtDay, fmtClock, fmtTime, esc, stackOf, floorOf,
   FLOORS, on, today, stagesList, stageColor, repairsFor, balconyFor, dropsForUnit, FEATURES } from './state.js';
 import { newRepair, editRepair, repairRows } from './repairs.js';
@@ -652,7 +652,8 @@ async function readQr(list, quiet) {
           if (v.duration && ms > v.duration) continue;
           try { const g = await N.grab(v.uri, ms, 'tag_' + v.id + '_' + k, v.proxy || ''); rels.push(g.file); } catch (e) {}
         }
-        if (rels.length) await ask('tag', v.id, { video: v.name, valid }, rels);
+        // the card or mark is usually held up near the middle: add a full-detail close-up of the first frame's middle
+        if (rels.length) await ask('tag', v.id, { video: v.name, valid }, rels.map((r, k) => ({ rel: r, label: 'frame ' + (k + 1) + ' of the start' })).concat([{ rel: rels[0], crop: [.2, .15, .8, .85], label: 'close-up of the middle of frame 1' }]));
       }
     } catch (e) { v.qr = true; }
     save(); // keep each answer as it comes, so leaving the app mid-way doesn't mean reading these again
@@ -1289,7 +1290,7 @@ if (isTablet) {
 }
 const editor = createEditor(ui, shot => {
   if (!aiReady()) return;
-  ask('note', shot.id, { unit: shot.unit, video: (S.videos[shot.videoId] || {}).name || '', at: fmtTime(shot.t) }, [shot.raw])
+  ask('note', shot.id, { unit: shot.unit, video: (S.videos[shot.videoId] || {}).name || '', at: fmtTime(shot.t) }, notePictures(shot))
     .then(() => { editor.aiLine(); }).catch(e => logEvent('claude', e.message));
 });
 // answers from Claude (via the field app) land here
@@ -1314,6 +1315,17 @@ function applyAnswer(a, p) {
     const v = S.videos[p.ref], u = String(a.unit || '').replace(/\D/g, '');
     if (v && !v.unit && u && knownUnits().some(k => k.unit === u)) { v.unit = u; v.tagSrc = 'claude'; regroup(); }
   }
+}
+/** The whole frame, then a full-detail close-up of each circled finding (or of the middle when nothing is circled). */
+function notePictures(shot) {
+  const pics = [{ rel: shot.raw, label: 'whole frame' }];
+  const circles = (shot.anns || []).filter(a => a.of && a.type !== 'callout' && a.x1 != null);
+  circles.slice(0, 3).forEach(c => {
+    const b = (shot.anns || []).find(x => x.id === c.of) || {};
+    pics.push({ rel: shot.raw, crop: aroundBox((c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2, Math.abs(c.x1 - c.x0), Math.abs(c.y1 - c.y0)), label: 'close-up of finding ' + (b.n || '') + (b.desc ? ' (' + b.desc + ')' : '') });
+  });
+  if (pics.length === 1) pics.push({ rel: shot.raw, crop: [.2, .2, .8, .8], label: 'close-up of the middle of the frame' });
+  return pics;
 }
 // ---------- Claude first pass: frames from a unit's videos go to Claude in small batches; you review what it picks ----------
 let passOpen = null, passAll = false;
