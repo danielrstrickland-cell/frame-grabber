@@ -1,0 +1,55 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>speech</title></head>
+<body>
+<script src="/vosk/vosk.js"></script>
+<script>
+// Hidden window: turns 16 kHz sound into words with the offline model (the PC's Speech.transcribe).
+const { ipcRenderer } = require('electron');
+let model = null, modelUrl = '';
+async function getModel(url) {
+  if (model && modelUrl === url) return model;
+  if (model) { try { model.terminate(); } catch (e) {} }
+  model = await Vosk.createModel(url);
+  modelUrl = url;
+  return model;
+}
+function run(m, pcm, offset) {
+  return new Promise((resolve, reject) => {
+    const rec = new m.KaldiRecognizer(16000);
+    rec.setWords(true);
+    const words = [], text = [];
+    const STEP = 8000;
+    const chunks = Math.ceil(pcm.length / STEP);
+    let seen = 0, finalAsked = false;
+    const take = r => {
+      if (!r) return;
+      if (r.text) text.push(r.text);
+      (r.result || []).forEach(w => words.push({ w: w.word, s: offset + w.start, e: offset + w.end }));
+    };
+    // every chunk answers once (a result or a partial result); the final result answers once more
+    const tick = () => { seen++; if (finalAsked && seen >= chunks + 1) { try { rec.remove(); } catch (e) {} resolve({ text: text.join(' ').trim(), words }); } };
+    rec.on('result', msg => { take(msg.result); tick(); });
+    rec.on('partialresult', () => tick());
+    for (let i = 0; i < pcm.length; i += STEP) {
+      const n = Math.min(STEP, pcm.length - i), buf = n === STEP ? new Float32Array(STEP) : new Float32Array(n);
+      for (let k = 0; k < n; k++) buf[k] = pcm[i + k] / 32768;
+      rec.acceptWaveformFloat(buf, 16000);
+    }
+    finalAsked = true;
+    rec.retrieveFinalResult();
+    setTimeout(() => reject(new Error('the speech engine did not answer')), 60000 + pcm.length / 16);
+  });
+}
+ipcRenderer.on('stt', async (e, job) => {
+  try {
+    const m = await getModel(job.modelUrl);
+    const pcm = job.pcm instanceof Int16Array ? job.pcm : new Int16Array(job.pcm);
+    const r = pcm.length ? await run(m, pcm, job.offset || 0) : { text: '', words: [] };
+    ipcRenderer.send('stt-done', { id: job.id, ok: true, result: r });
+  } catch (err) {
+    ipcRenderer.send('stt-done', { id: job.id, ok: false, result: String(err && err.message || err) });
+  }
+});
+ipcRenderer.send('stt-ready');
+</script>
+</body></html>

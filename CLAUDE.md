@@ -186,6 +186,35 @@ Read this first and open only the files the task touches.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
+## Windows version (desktop/, fg-47 on)
+- Electron app that loads the SAME page (`app/src/main/assets/web`, copied in as `resources/web` by electron-builder). Nothing in the
+  page is PC-only: `window.Native` is provided by `desktop/preload.js` with the same method names and argument order as Bridge.java.
+  CI job `windows` (windows-latest) builds `Frame-Grabber-Setup.exe` (NSIS one-click, per user) and adds it to the same `fg-N` release.
+  Version = 1.0.<run number>; `checkUpdate` picks the `.exe` asset, `getUpdate` runs it with `/S --force-run` and quits.
+- `main.js`: window, local server, IPC (`nsync` sync calls, `nfire` fire-and-forget, `ncall` async → `{ok, v|err}`), hidden speech window.
+  `FG_DATA_DIR` env overrides the data folder (tests). Data lives in `%APPDATA%/Frame Grabber/files` (= Android filesDir).
+- `preload.js`: the Native shim; codec check (`caps()` → `webCaps`, decides `needsCopy`); clip overlays drawn on a canvas here
+  (port of Clips.draw/stampAndMark, one PNG per span where the visible set or the stamp minute changes); `pickImage` (file dialog, upright,
+  ≤2400 px like the tablet); `dictate` (mic → 16 kHz → `sttPcm`); toasts.
+- `lib/server.js` = LocalServer (/app, /media?u=<full path>, /file?p=rel, plus /speech and /vosk static).
+- `lib/bridge.js` = Bridge.java: trees are folder paths, video uris are full file paths, listDir docId = full path. State save safety net
+  is the same (tmp + fsync + state.prev.json + states/ daily, 7 kept); the app waits for the last save before quitting.
+- `lib/ff.js` = Media + Soft + Transcode + Clips: ffmpeg-static/ffprobe-static. Copies/clips try h264_nvenc, h264_qsv, h264_amf, libx264
+  (each with `-hwaccel auto`, then without); a failing GPU encoder is left out for the session. BT.2020/HDR → same `colorspace` way as
+  the tablet's `cs`. probe gives `hwPlays:false` (no phone player; `nvOpen` answers "no phone player on the PC"), `needsCopy = !webPlays`.
+- `lib/prep.js` = PrepService (queue, editor joins, speeds in `speeds.json` shown as "learned").
+- `lib/drive.js`: Drive = Google Drive for desktop. The "account" is the Drive folder (e.g. `G:\My Drive`, found by `candidates()` or
+  picked), Drive folder ids are full paths, uploads are atomic copies into it (uploads.json queue like UploadQueue). driveTake/driveTrash
+  delete the local file (Drive puts it in its trash).
+- `lib/speech.js`: same Vosk small model URL; unzipped, then re-packed as `vosk-model.tar.gz` with a top folder (vosk-browser strips
+  the first path part). `speech/speech.html` runs vosk-browser (every chunk answers once + one final).
+- Tag reading: jsQR on raw RGBA frames; numbers with tesseract.js (English data from `@tesseract.js-data/eng`, put in `files/ocr` so it
+  never downloads; in Electron tesseract treats langPath as a URL, the cache file avoids that).
+- PDFs: `lib/pdfs.js`, `lib/asbuilt.js`, `lib/scalecard.js` (+ `pdfutil.js`) are ports of Pdfs/AsBuilt/ScaleCard on pdfkit 0.17
+  (pin: newer pdfkit pulls an ESM-only fontkit that Electron 33's Node can't require). Print/open = the PC's PDF viewer.
+- Test: `xvfb-run` + Playwright `_electron.launch` with `FG_DATA_DIR`; call `N.*` from `import('/app/js/native.js')`.
+- Not yet: tablet + PC working the same units (merge through Drive) — next batch.
+
 ## Field app (claude.ai artifact Y8aZqr7b2TXtjPRnFEmXU2)
 - Its repairs: `{drop (field drop id), num, sub, stack, floor, item (bid item id), qty, where, notes, prev, st:{stageKey:{date}}}`;
   stages `mark/prep/insp/rep/fin` (Marked, Prepped, Eng. OK, Repaired, Final OK), configurable.

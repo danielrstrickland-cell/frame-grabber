@@ -1,0 +1,95 @@
+{
+  "name": "frame-grabber-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.js",
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@zxing/library": "^0.21.3",
+    "ffmpeg-static": "^5.2.0",
+    "ffprobe-static": "^3.1.0",
+    "jpeg-js": "^0.4.4",
+    "jsqr": "^1.4.0",
+    "pdfkit": "^0.17.2",
+    "pngjs": "^7.0.0",
+    "qrcode": "^1.5.4",
+    "tesseract.js": "^5.1.1",
+    "vosk-browser": "^0.0.8",
+    "yauzl": "^3.2.0",
+    "yazl": "^2.5.1"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "productName": "Frame Grabber",
+  "description": "Frame Grabber for Windows: La Palma pre-existing conditions videos, photos, clips and reports",
+  "author": "D R Building & Restoration",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "build": {
+    "appId": "com.strickland.framegrabber.desktop",
+    "productName": "Frame Grabber",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "lib/**",
+      "speech/**",
+      "assets/**",
+      "package.json",
+      "!node_modules/ffprobe-static/bin/darwin/**",
+      "!node_modules/ffprobe-static/bin/linux/**",
+      "!node_modules/ffprobe-static/bin/win32/ia32/**",
+      "!**/*.map",
+      "!**/{test,tests,__tests__,docs,example,examples}/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../app/src/main/assets/web",
+        "to": "web"
+      }
+    ],
+    "asarUnpack": [
+      "node_modules/ffmpeg-static/**",
+      "node_modules/ffprobe-static/**",
+      "node_modules/tesseract.js/**",
+      "node_modules/tesseract.js-core/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.png",
+      "artifactName": "Frame-Grabber-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Frame Grabber",
+      "deleteAppDataOnUninstall": false
+    },
+    "linux": {
+      "target": [
+        "dir"
+      ]
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/danielrstrickland-cell/frame-grabber.git"
+  }
+}

@@ -48,7 +48,7 @@ jobs:
         with:
           tag_name: fg-${{ github.run_number }}
           name: Frame Grabber (build ${{ github.run_number }})
-          body: Install frame-grabber.apk on the tablet.
+          body: "Tablet: install frame-grabber.apk. Windows PC: run Frame-Grabber-Setup.exe (added a few minutes after the APK)."
           files: frame-grabber.apk
 
       - name: Report a failed build as an issue
@@ -58,3 +58,48 @@ jobs:
         run: |
           { echo '```'; grep -E "error:|ERROR|FAILED|What went wrong" -A3 build.log | head -n 120 || true; echo; tail -n 60 build.log 2>/dev/null || echo "no build log"; echo '```'; } > body.md
           gh issue create --repo "${{ github.repository }}" --title "Build ${{ github.run_number }} failed" --body-file body.md
+
+  windows:
+    # the Windows PC version: the same screens, built from desktop/ (Electron), attached to the same fg-N release
+    needs: build
+    if: ${{ always() }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build the Windows installer
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -o pipefail
+          npm version 1.0.${{ github.run_number }} --no-git-tag-version --allow-same-version
+          npm ci 2>&1 | tee ../win-build.log
+          npx electron-builder --win nsis --x64 --publish never 2>&1 | tee -a ../win-build.log
+          ls -l dist
+
+      - name: Keep the installer on every build
+        uses: actions/upload-artifact@v4
+        with:
+          name: frame-grabber-windows
+          path: desktop/dist/Frame-Grabber-Setup.exe
+
+      - name: Add it to the release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fg-${{ github.run_number }}
+          name: Frame Grabber (build ${{ github.run_number }})
+          files: desktop/dist/Frame-Grabber-Setup.exe
+
+      - name: Report a failed Windows build as an issue
+        if: failure()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { echo '```'; tail -n 80 win-build.log 2>/dev/null || echo "no build log"; echo '```'; } > body.md
+          gh issue create --repo "${{ github.repository }}" --title "Windows build ${{ github.run_number }} failed" --body-file body.md
