@@ -275,7 +275,7 @@ async function unitReport(filesDir, data) {
   return out;
 }
 
-/** Printable QR cards, 2 x 4 per page (3.70 x 2.32 in), one per drop and unit. Payload LAPALMA:UNIT:408:D6 (unit 408 on drop 6). */
+/** Printable QR cards, 2 x 5 per page (3.5 x 2 in), one per drop and unit. Payload LAPALMA:UNIT:408:D6 (unit 408 on drop 6). */
 async function qrSheet(filesDir, units, title) {
   units = typeof units === 'string' ? JSON.parse(units) : units || [];
   if (title == null) title = 'La Palma';
@@ -283,8 +283,8 @@ async function qrSheet(filesDir, units, title) {
   fs.mkdirSync(dir, { recursive: true });
   const out = path.join(dir, 'Unit_QR_cards.pdf');
   const doc = new PDFDocument({ size: [W, H], margin: 0, autoFirstPage: false });
-  // 8 cards a page (2 x 4), each 3.70 wide x 2.32 high, code about 1.9 in. Print at actual size (100%), cut on the dashes.
-  const cols = 2, rows = 4, cw = 3.70 * 72, ch = 2.32 * 72; // exactly 3.70 x 2.32 in (Daniel, 12/11)
+  // 10 cards a page (2 x 5), each 3.5 wide x 2 high (business card size), code about 1.6 in. Print at actual size (100%), cut on the dashes.
+  const cols = 2, rows = 5, cw = 3.5 * 72, ch = 2 * 72; // exactly 3.5 x 2 in (Daniel, 12/11)
   const mx = (W - cols * cw) / 2, my = (H - rows * ch) / 2;
   const big = tp(28, true, BLACK), sub = tp(9, false, 0xFF333333), tiny = tp(7, false, 0xFF666666);
   const per = cols * rows;

@@ -356,9 +356,9 @@ public final class Pdfs {
         dir.mkdirs();
         File out = new File(dir, "Unit_QR_cards.pdf");
         PdfDocument doc = new PdfDocument();
-        // 8 cards a page (2 x 4), each 3.70 wide x 2.32 high, code about 1.9 in. Print at actual size (100%), cut on the dashes.
-        int cols = 2, rows = 4;
-        float cw = 3.70f * 72, ch = 2.32f * 72; // exactly 3.70 x 2.32 in (Daniel, 12/11)
+        // 10 cards a page (2 x 5), each 3.5 wide x 2 high (business card size), code about 1.6 in. Print at actual size (100%), cut on the dashes.
+        int cols = 2, rows = 5;
+        float cw = 3.5f * 72, ch = 2f * 72; // exactly 3.5 x 2 in (Daniel, 12/11)
         float mx = (W - cols * cw) / 2, my = (H - rows * ch) / 2;
         QRCodeWriter writer = new QRCodeWriter();
         Map<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);

@@ -268,7 +268,7 @@ $('b-stagebtn').addEventListener('click', () => {
   if (building) { building.setup(false); building.stageMode(stageMode); }
 });
 $('b-reset').addEventListener('click', () => { if (closeup) closeCloseup(); if (building) building.resetView(); });
-// QR cards: one per drop and unit (a unit on two drops gets a card for each), 8 a page (3.70 x 2.32 in), labelled like the blue
+// QR cards: one per drop and unit (a unit on two drops gets a card for each), 10 a page (3.5 x 2 in), labelled like the blue
 // spray marks ("D6 / 4 / A"). Printed ones are remembered in S.qrPrinted["drop|unit"].
 const dropOrder = (a, b) => (parseInt(a) - parseInt(b)) || String(a).localeCompare(String(b));
 function cardsFor(drops) {
@@ -297,7 +297,7 @@ $('b-qr').addEventListener('click', () => {
     .concat(Object.entries(S.stageAt || {}).filter(([, v]) => v && v.on !== false && (v.on || v.floor)).map(([k]) => String(k))))].filter(d => S.stackMap[d]).sort(dropOrder);
   const onMine = cardsFor(mine), onMineNew = onMine.filter(c => !printed(c));
   const all = cardsFor(allDrops), allNew = all.filter(c => !printed(c));
-  ui.modal(`<h3>QR cards for each drop and unit</h3><p class="muted small">8 cards a page, each 3.70 × 2.32 in (print at actual size), labelled like the blue marks (D6 / 4 / A). Hold the card up at the start of the video and the tablet files it under that unit and drop. Cut on the dashes; each card can be used again.</p>
+  ui.modal(`<h3>QR cards for each drop and unit</h3><p class="muted small">10 cards a page, each 3.5 × 2 in (print at actual size), labelled like the blue marks (D6 / 4 / A). Hold the card up at the start of the video and the tablet files it under that unit and drop. Cut on the dashes; each card can be used again.</p>
     ${mine.length ? `<p class="small"><b>Your drops:</b> ${mine.map(d => 'Drop ' + esc(d)).join(', ')}</p>
       <div class="row wrap">${onMineNew.length ? `<button data-q="mine" class="go">Print ${onMineNew.length} cards · ${pages(onMineNew.length)}</button>` : '<span class="small">All cards for your drops have been printed.</span>'}${onMine.length !== onMineNew.length ? `<button data-q="mineall">Reprint all ${onMine.length}</button>` : ''}</div>`
       : '<p class="muted small">No drops marked for today and no stage up. Mark your drops on the Building tab, or type them below.</p>'}

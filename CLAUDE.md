@@ -171,8 +171,8 @@ Read this first and open only the files the task touches.
   statement (`settings.statement` or default), "Original files" page with SHA-256. Clips drop audio unless `settings.clipSound`
   (Florida all-party consent; `setRemoveAudio`).
 - fg-43/44 QR cards: one card per drop and unit (owner: "made for the drop and unit"), payload `LAPALMA:UNIT:408:D6` (old cards
-  `LAPALMA:UNIT:408` still read); `Media.scanTag` returns {unit, drop} and the page sets `v.drop`. `Pdfs.qrSheet` lays out 8 a page
-  (2 x 4, each exactly 3.70 x 2.32 in since 12/11, code ~1.9 in, shared cut lines), label "D6 / 4 / A" like the blue spray marks (letter = the stack's place in
+  `LAPALMA:UNIT:408` still read); `Media.scanTag` returns {unit, drop} and the page sets `v.drop`. `Pdfs.qrSheet` lays out 10 a page
+  (2 x 5, each exactly 3.5 x 2 in since 12/11, code ~1.6 in, shared cut lines), label "D6 / 4 / A" like the blue spray marks (letter = the stack's place in
   `S.stackMap[drop].stacks` when a drop has two). Building tab QR button (`cardsFor(drops)`, `printCards` in app.js): your drops
   first (today's `S.plan.drops` + drops with a stage up in `S.stageAt`), typed drops or units, or the whole building not printed yet;
   printed cards in `S.qrPrinted["drop|unit"]`. A drop with no stacks set (e.g. 28A) has no cards.
