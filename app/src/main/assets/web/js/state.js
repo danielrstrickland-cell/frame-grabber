@@ -80,6 +80,9 @@ export function loadState() {
       S = { ...f, ...s, settings: { ...f.settings, ...ss, stamp: { ...f.settings.stamp, ...(ss.stamp || {}) }, drive: { ...f.settings.drive, ...(ss.drive || {}) },
         model: { ...f.settings.model, ...(ss.model || {}) }, sync: { ...f.settings.sync, ...(ss.sync || {}) } } };
       ['repairs', 'stageAt'].forEach(k => { S[k] = S[k] || {}; });
+      // "._IMG_1234.MOV" entries are a Mac's info files, never videos: drop them unless a photo points at one (none can)
+      const used = new Set(Object.values(S.shots || {}).map(x => x && x.videoId));
+      Object.keys(S.videos || {}).forEach(id => { const v = S.videos[id]; if (v && String(v.name || '').startsWith('._') && !used.has(id)) delete S.videos[id]; });
       // fg-19: the web player used to count sound alone as playing; forget the players picked that way
       if ((S.settings.playV || 1) < 3) {
         // fg-21: copies made before were empty files: start those over

@@ -257,6 +257,9 @@ Read this first and open only the files the task touches.
     while tracing, only a move over ~1 in (or a hair of a turn) counts. Finished = "Photo mode · finished, 300 passes" + log. Close-up the same (`staleHard`: textures and sky only; sun timer skips).
   - Tablet test: `R.closeup.fastHalf`, `R.closeup.moving` (`timeFast(n, ratio)`, `timeMoving()`), `R.limits.showcase` (full / cheap shader
     at tier and moving sharpness), photo `firstMs` / `againMs` / `fullMs` (close-up and building).
+- 12/11 "failed copies": 128 of 134 were `._IMG_xxxx.MOV`, the info files a Mac leaves on an SD card (not videos). `Saf.isVideo`, the
+  desktop `VIDEO` regex and `rescan()` skip names starting `._`; `loadState` drops saved `._` videos no shot points to. The rest failed
+  because the SD card went away mid-run ("No root for 4A21-0000"): `copyState` says "Card or file was missing · try again"; a new run retries.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

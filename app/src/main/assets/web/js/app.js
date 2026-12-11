@@ -577,6 +577,7 @@ async function rescan(quiet) {
     for (const src of S.settings.sources) {
       let list = [];
       try { list = await N.listVideos(src.tree); } catch (e) { ui.toast(`Can't read ${src.name}: ${e.message}`); continue; }
+      list = list.filter(f => !String(f.name || '').startsWith('._')); // a Mac's info files next to the videos, not videos
       list.forEach(f => {
         const id = 'v' + hash(f.uri);
         const same = !S.videos[id] && byFile[f.name + '|' + f.size];
@@ -717,7 +718,7 @@ function copyState(v) {
   if (st.running && st.name && st.name === v.name) return ['run', '◐ Copying' + (st.pct ? ' ' + st.pct + '%' : '')];
   if (v.proxies && Object.keys(v.proxies).length) return ['ok', '● Copy ready'];
   if (v.noCopy) return ['asis', '● Plays as it is'];
-  if (v.copyErr) return ['bad', '▲ Copy failed'];
+  if (v.copyErr) return /No root for|I\/O er|ENOENT|not found/i.test(v.copyErr) ? ['bad', '▲ Card or file was missing · try again'] : ['bad', '▲ Copy failed'];
   return ['wait', st.running ? '○ Waiting for a copy' : '○ No copy yet'];
 }
 const copyBytes = v => Object.entries((prepNow || {}).sizes || {}).reduce((a, [n, b]) => a + (n.startsWith(v.id + '_') ? b : 0), 0);

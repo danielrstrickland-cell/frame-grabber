@@ -13,7 +13,7 @@ const { Prep, safe } = require('./prep');
 const { inside } = require('./server');
 
 const REPO = 'danielrstrickland-cell/frame-grabber';
-const VIDEO = /\.(mp4|mov|m4v|3gp)$/i;
+const VIDEO = /^(?!\._).*\.(mp4|mov|m4v|3gp)$/i; // not "._name.MOV": the info file a Mac leaves on a card
 
 function makeBridge(ctx) {
   // ctx: { filesDir, win(), event(name, data), server: {port, token}, version, build, webCaps(), stt(pcm, offset) }

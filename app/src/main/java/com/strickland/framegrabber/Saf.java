@@ -50,8 +50,10 @@ public final class Saf {
     }
 
     static boolean isVideo(Entry e) {
-        if (e.mime != null && e.mime.startsWith("video/")) return true;
         String n = e.name == null ? "" : e.name.toLowerCase();
+        // "._IMG_1234.MOV" = the little info file a Mac leaves next to each video on an SD card: not a video (12/11: 128 "failed copies")
+        if (n.startsWith("._")) return false;
+        if (e.mime != null && e.mime.startsWith("video/")) return true;
         return n.endsWith(".mp4") || n.endsWith(".mov") || n.endsWith(".m4v") || n.endsWith(".3gp");
     }
 
