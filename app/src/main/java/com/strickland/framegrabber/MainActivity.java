@@ -233,6 +233,28 @@ public class MainActivity extends Activity {
         }
     }
 
+    interface PermDone { void done(boolean granted); }
+    private final Map<Integer, PermDone> permWait = new HashMap<>();
+
+    /** Asks Android for permissions (the system's own dialog) and says whether all were given. */
+    void askPerm(String[] perms, PermDone d) {
+        boolean all = true;
+        for (String p : perms) all &= checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (all) { d.done(true); return; }
+        int req = nextReq++;
+        permWait.put(req, d);
+        requestPermissions(perms, req);
+    }
+
+    @Override public void onRequestPermissionsResult(int req, String[] perms, int[] got) {
+        super.onRequestPermissionsResult(req, perms, got);
+        PermDone d = permWait.remove(req);
+        if (d == null) return;
+        boolean ok = got.length > 0;
+        for (int g : got) ok &= g == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        d.done(ok);
+    }
+
     void event(String name, String json) {
         runOnUiThread(() -> { if (web != null) web.evaluateJavascript("window.__nativeEvent&&window.__nativeEvent(" + JSONObject.quote(name) + "," + json + ")", null); });
     }

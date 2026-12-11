@@ -16,6 +16,8 @@ export const onNative = (name, fn) => { (listeners[name] = listeners[name] || []
 
 const hasNative = typeof window.Native !== 'undefined';
 export const isTablet = hasNative;
+/** The bridge has this method (the PC version and older tablet builds may not). */
+export const nativeHas = m => hasNative ? typeof window.Native[m] === 'function' : true;
 
 function call(method, ...args) {
   return new Promise((resolve, reject) => {
@@ -101,6 +103,8 @@ export const N = {
   driveTake: (email, root, folders, prefix) => call('driveTake', email || '', root, JSON.stringify(folders), prefix),
   driveTrash: (email, root, folders, prefix) => call('driveTrash', email || '', root, JSON.stringify(folders), prefix),
   deleteDoc: uri => call('deleteDoc', uri),
+  deleteDocs: uris => call('deleteDocs', JSON.stringify(uris)),
+  mediaVolumes: () => call('mediaVolumes'),
   pickImage: (rel, camera) => call('pickImage', rel, !!camera),
   writeText: (rel, text) => call('writeText', rel, text),
   asBuiltPdf: data => call('asBuiltPdf', JSON.stringify(data)),
@@ -208,6 +212,8 @@ const mock = {
   driveTrash(id) { done(id, 0); },
   fingerprint(id, uri) { done(id, 'fp' + String(uri).replace(/#\d+$/, '').length + (uri.endsWith('#4') ? '0' : uri.slice(-1)) + ':5000', 30); },
   deleteDoc(id) { done(id, true); },
+  deleteDocs(id, j) { done(id, { done: JSON.parse(j), failed: [] }); },
+  mediaVolumes(id) { done(id, [{ tree: 'media:4a21-0000', name: 'SD card', removable: true }, { tree: 'media:external_primary', name: 'Internal shared storage', removable: false }]); },
   pickImage(id, rel) {
     const c = document.createElement('canvas'); c.width = 1200; c.height = 900;
     const g = c.getContext('2d'); g.fillStyle = '#b9b2a2'; g.fillRect(0, 0, 1200, 900);

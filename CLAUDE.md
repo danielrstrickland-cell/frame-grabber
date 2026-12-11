@@ -260,6 +260,15 @@ Read this first and open only the files the task touches.
 - 12/11 "failed copies": 128 of 134 were `._IMG_xxxx.MOV`, the info files a Mac leaves on an SD card (not videos). `Saf.isVideo`, the
   desktop `VIDEO` regex and `rescan()` skip names starting `._`; `loadState` drops saved `._` videos no shot points to. The rest failed
   because the SD card went away mid-run ("No root for 4A21-0000"): `copyState` says "Card or file was missing · try again"; a new run retries.
+- 12/11 Whole SD card source (Android's folder picker refuses the top of a card, "for privacy, create a folder"; no room on the card to
+  move videos into one): `MediaSrc.java` reads a volume through MediaStore with READ_MEDIA_VIDEO (`Bridge.mediaVolumes` asks first via
+  `MainActivity.askPerm`). Source tree = "media:<volume>"; `listVideos` / `listDir` / `folderName` branch on `MediaSrc.is(tree)`; videos are
+  content://media links (every reader already uses the ContentResolver). Button `src-card` (hidden when `nativeHas('mediaVolumes')` is false,
+  e.g. the PC). Existing videos match by name + size in `rescan()`, so their units/photos carry over. `Bridge.deleteDocs(urisJson)` -> {done,
+  failed}: SAF files one by one, media files in ONE `MediaStore.createDeleteRequest` dialog; `deleteDoc` routes media links there too.
+- 12/11 Delete exact copies (Duplicates view, `deleteExactCopies` in app.js): hashes each duplicate and its original in full (`hashFile`, SHA-256
+  + size) and deletes only identical ones; skips copies with work on them, Drive copies (`apps.docs`), same name as the original (could be one
+  file reached two ways), unreadable ones; shows both lists before deleting.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

@@ -1,10 +1,12 @@
 package com.strickland.framegrabber;
 
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.speech.RecognizerIntent;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
@@ -217,7 +219,18 @@ public class Bridge {
         act.runOnUiThread(() -> act.pickTree(cb));
     }
 
+    /** The storage volumes (SD card first) to use whole as a video source; asks for "Photos and videos" access first. */
+    @JavascriptInterface public void mediaVolumes(String cb) {
+        String[] perms = android.os.Build.VERSION.SDK_INT >= 33 ? new String[]{android.Manifest.permission.READ_MEDIA_VIDEO}
+                : new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE};
+        act.runOnUiThread(() -> act.askPerm(perms, ok -> {
+            if (ok) bg(io, cb, () -> MediaSrc.volumes(act));
+            else act.reply(cb, false, JSONObject.quote("Frame Grabber needs Photos and videos access (choose Allow all) to read the SD card. You can change it in Android Settings > Apps > Frame Grabber > Permissions."));
+        }));
+    }
+
     @JavascriptInterface public void folderName(String cb, String tree) {
+        if (MediaSrc.is(tree)) { bg(io, cb, () -> MediaSrc.name(act, tree) + " (whole card)"); return; }
         bg(io, cb, () -> {
             Uri t = Uri.parse(tree);
             Uri doc = Saf.rootDoc(t);
@@ -229,10 +242,12 @@ public class Bridge {
     }
 
     @JavascriptInterface public void listVideos(String cb, String tree) {
+        if (MediaSrc.is(tree)) { bg(lister, cb, () -> MediaSrc.videos(cr(), tree)); return; }
         bg(lister, cb, () -> Saf.videos(cr(), Uri.parse(tree), 6));
     }
 
     @JavascriptInterface public void listDir(String cb, String tree, String docId) {
+        if (MediaSrc.is(tree)) { bg(io, cb, () -> MediaSrc.listDir(cr(), tree, docId)); return; }
         bg(io, cb, () -> Saf.listDir(cr(), Uri.parse(tree), docId));
     }
 
@@ -564,7 +579,49 @@ public class Bridge {
 
     /** Deletes a video file for good (from the SD card or folder it's in). */
     @JavascriptInterface public void deleteDoc(String cb, String uri) {
+        if (MediaSrc.isMediaUri(Uri.parse(uri))) { deleteDocs(cb, new JSONArray().put(uri).toString(), true); return; }
         bg(io, cb, () -> DocumentsContract.deleteDocument(cr(), Uri.parse(uri)));
+    }
+
+    /** Deletes several video files: {done:[uri], failed:[{uri, err}]}. Files read through the whole-card source go to Android in one
+     *  request, which shows its own "Allow Frame Grabber to delete these N videos?" dialog once. */
+    @JavascriptInterface public void deleteDocs(String cb, String urisJson) { deleteDocs(cb, urisJson, false); }
+
+    private void deleteDocs(String cb, String urisJson, boolean single) {
+        io.execute(() -> {
+            try {
+                JSONArray in = new JSONArray(urisJson), done = new JSONArray(), failed = new JSONArray();
+                java.util.List<Uri> media = new java.util.ArrayList<>();
+                for (int i = 0; i < in.length(); i++) {
+                    String s = in.getString(i);
+                    Uri u = Uri.parse(s);
+                    if (MediaSrc.isMediaUri(u)) { media.add(u); continue; }
+                    try {
+                        if (DocumentsContract.deleteDocument(cr(), u)) done.put(s);
+                        else failed.put(new JSONObject().put("uri", s).put("err", "not deleted"));
+                    } catch (Exception e) { failed.put(new JSONObject().put("uri", s).put("err", String.valueOf(e.getMessage()))); }
+                }
+                MainActivity.ResultMapper finish = (code, data) -> {
+                    for (Uri u : media) {
+                        if (code == Activity.RESULT_OK) done.put(u.toString());
+                        else failed.put(new JSONObject().put("uri", u.toString()).put("err", "you chose not to delete"));
+                    }
+                    if (single) {
+                        if (failed.length() > 0) throw new Exception(failed.getJSONObject(0).getString("err"));
+                        return "true";
+                    }
+                    return new JSONObject().put("done", done).put("failed", failed).toString();
+                };
+                if (media.isEmpty()) { act.reply(cb, true, finish.map(Activity.RESULT_OK, null)); return; }
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    android.app.PendingIntent pi = MediaStore.createDeleteRequest(cr(), media);
+                    act.runOnUiThread(() -> act.startSender(pi, cb, finish));
+                } else {
+                    for (Uri u : media) cr().delete(u, null, null);
+                    act.reply(cb, true, finish.map(Activity.RESULT_OK, null));
+                }
+            } catch (Exception e) { act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage()))); }
+        });
     }
 
     // ---------- the phone's own video player (under the page) ----------

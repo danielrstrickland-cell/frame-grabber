@@ -7,7 +7,7 @@ import { SURFACES } from './unitview.js';
 import { asBuilt, quantities, elevations } from './outputs.js';
 import * as planMod from './plan.js';
 import { pull, pushSoon, dailySoon, photosSoon } from './sync.js';
-import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
+import { N, onNative, fileUrl, isTablet, nativeInfo, nativeHas } from './native.js';
 import { createEditor } from './editor.js';
 import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
 import { checkedRows, STATUS } from './checklist.js';
@@ -285,7 +285,7 @@ async function printCards(list) {
     await N.qrSheet(list, true);
     S.qrPrinted = S.qrPrinted || {};
     const now = Date.now(); list.forEach(c => { S.qrPrinted[cardKey(c)] = now; }); save();
-    logEvent('qr', 'cards sent to print: ' + list.length + ' (' + Math.ceil(list.length / 15) + ' pages)');
+    logEvent('qr', 'cards sent to print: ' + list.length + ' (' + Math.ceil(list.length / 10) + ' pages)');
   } catch (e) { ui.toast('Could not make the cards: ' + e.message); }
 }
 $('b-qr').addEventListener('click', () => {
@@ -682,6 +682,24 @@ $('src-add').addEventListener('click', async () => {
     S.settings.sources.push({ tree, name }); save(); renderVideos(); rescan();
   } catch (e) { ui.toast(e.message); }
 });
+// Whole SD card (12/11): Android's folder picker won't take the top of a card ("for privacy, create a folder") and moving the videos
+// into a folder needs room the card doesn't have. With Photos and videos access the tablet reads every video on the card instead.
+if (!nativeHas('mediaVolumes')) $('src-card').hidden = true;
+$('src-card').addEventListener('click', async () => {
+  let vols;
+  try { vols = await N.mediaVolumes(); } catch (e) { ui.toast(e.message); return; }
+  const add = v => {
+    if (S.settings.sources.some(s => s.tree === v.tree)) { ui.toast('Already reading ' + v.name); return; }
+    S.settings.sources.push({ tree: v.tree, name: v.name + ' (whole card)' }); save(); renderVideos(); rescan();
+  };
+  const cards = vols.filter(v => v.removable);
+  if (cards.length === 1) { add(cards[0]); return; }
+  if (!vols.length) { ui.toast('No SD card found. Check it is in, then try again.'); return; }
+  modal(`<h3>Which storage?</h3><p class="muted small">Every video on it is read, in every folder.</p><div class="flist">${vols.map((v, i) => `<button data-i="${i}"><span>${esc(v.name)}</span><span class="muted small">${v.removable ? 'SD card' : 'tablet'}</span></button>`).join('')}</div><div class="bar"><span class="grow"></span><button data-x>Cancel</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    closeModal(); if (b.dataset.i != null) add(vols[+b.dataset.i]);
+  });
+});
 $('src-browse').addEventListener('click', () => {
   if (!S.settings.sources.length) { ui.toast('Add a folder first, then browse inside it'); return; }
   browse(S.settings.sources[0], []);
@@ -768,7 +786,7 @@ function renderVideos() {
   const meta = v => { const n = (v.anns || []).length, c = (v.clips || []).length, p = Object.values(S.shots).filter(s => s.videoId === v.id).length;
     return `${esc(fmtDate(v.start))} · ${fmtClock((v.duration || 0) / 1000)} · ${esc(v.folder || '')}${n || p || c ? ` · ${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}, ${c} clip${c === 1 ? '' : 's'}` : ''}`; };
   if (vidMode === 'dups') {
-    $('vid-list').innerHTML = `<div class="bar"><span class="grow muted small">Copies of the same video: same file under another name, or the same recording saved again. The one with your work on it is kept as the original.</span><button class="danger" data-alldups>Move all ${dups.length} to trash</button></div>` +
+    $('vid-list').innerHTML = `<div class="bar"><span class="grow muted small">Copies of the same video: same file under another name, or the same recording saved again. The one with your work on it is kept as the original.</span><button data-exact>Delete exact copies…</button><button class="danger" data-alldups>Move all ${dups.length} to trash</button></div>` +
       dups.map(v => { const o = S.videos[v.dupOf]; return `<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span>
         <span class="row"><button class="chip" data-notdup="${esc(v.id)}">Not a duplicate</button><button class="chip danger" data-totrash="${esc(v.id)}">Move to trash</button></span>
         <span class="m">Copy of ${esc(o ? o.name : '?')}${o && o.folder !== v.folder ? ' in ' + esc(o.folder || '') : ''} · ${meta(v)}</span></div>`; }).join('');
@@ -807,10 +825,49 @@ $('src-chips').addEventListener('click', e => {
   const s = S.settings.sources[+b.dataset.rm];
   confirmBox('Stop watching ' + s.name + '?', 'Videos already in the app stay, with their markups and photos.', 'Stop watching', () => { S.settings.sources.splice(+b.dataset.rm, 1); save(); renderVideos(); });
 });
+/**
+ * Deletes only the duplicates that are byte-for-byte the same file as the original they copy (same SHA-256 and size, read in
+ * full now), so nothing different can be lost (Daniel 12/11: "if there's 100% accuracy ... can we delete the duplicates?").
+ * Left alone, with the reason: copies with your work on them, a copy in Google Drive (a backup), one with the same name as its
+ * original (it could be the very same file reached two ways), and any that only look alike (same recording time and length).
+ */
+async function deleteExactCopies(btn) {
+  const dups = Object.values(S.videos).filter(v => v.dupOf && !v.trashed), sure = [], left = [];
+  const work = v => (v.anns || []).length + (v.clips || []).length + Object.values(S.shots).filter(s => s.videoId === v.id).length;
+  const sha = async v => { if (v.sha256 && v.shaSize) return; const h = await N.hashFile('uri', v.uri); v.sha256 = h.sha256; v.shaSize = h.size; v.shaAt = Date.now(); };
+  try {
+    for (let i = 0; i < dups.length; i++) {
+      const v = dups[i], o = S.videos[v.dupOf];
+      btn.textContent = `Checking ${i + 1} of ${dups.length}…`; btn.disabled = true;
+      if (!o || o.trashed) { left.push([v, 'its original is gone']); continue; }
+      if (work(v)) { left.push([v, 'has your photos or markups']); continue; }
+      if (/apps\.docs/.test(v.uri || '')) { left.push([v, 'is in Google Drive (a backup)']); continue; }
+      if (v.uri === o.uri || v.name === o.name) { left.push([v, 'has the same name as the original (could be the same file)']); continue; }
+      try { await sha(o); await sha(v); } catch (e) { left.push([v, "couldn't be read: " + e.message]); continue; }
+      if (v.sha256 === o.sha256 && v.shaSize === o.shaSize) sure.push(v); else left.push([v, 'looks the same but is not identical']);
+    }
+  } finally { save(); btn.disabled = false; btn.textContent = 'Delete exact copies…'; }
+  const why = left.length ? `<p class="small"><b>${left.length} left alone:</b></p><ul class="small">${left.slice(0, 30).map(([v, w]) => `<li>${esc(v.name)} ${esc(w)}</li>`).join('')}${left.length > 30 ? `<li>…and ${left.length - 30} more</li>` : ''}</ul>` : '';
+  logEvent('videos', `exact copies: ${sure.length} identical, ${left.length} left alone`);
+  if (!sure.length) { modal(`<h3>No exact copies to delete</h3>${why}<div class="bar"><span class="grow"></span><button data-x>OK</button></div>`, e => { if (e.target.closest('button')) closeModal(); }); return; }
+  modal(`<h3>Delete ${sure.length} exact cop${sure.length === 1 ? 'y' : 'ies'}?</h3>
+    <p class="small">Each one was read in full and is byte-for-byte the same as its original (SHA-256). The originals stay, with all your work.</p>
+    <ul class="small">${sure.slice(0, 30).map(v => `<li>${esc(v.name)} = ${esc((S.videos[v.dupOf] || {}).name || '')}</li>`).join('')}${sure.length > 30 ? `<li>…and ${sure.length - 30} more</li>` : ''}</ul>${why}
+    <div class="bar"><span class="grow"></span><button data-x>Cancel</button><button class="danger" data-go>Delete ${sure.length} files</button></div>`, e => {
+    const b = e.target.closest('button'); if (!b) return;
+    closeModal(); if ('go' in b.dataset) deleteFiles(sure);
+  });
+}
 async function deleteFiles(vs) {
   let ok = 0, bad = 0;
   try { await N.delProxies(vs.map(v => v.id)); } catch (e) {}
-  for (const v of vs) {
+  if (nativeHas('deleteDocs')) {
+    // one call: files from the whole-card source get one Android "delete these videos?" question for all of them
+    try {
+      const r = await N.deleteDocs(vs.map(v => v.uri)), gone = new Set(r.done || []), why = new Map((r.failed || []).map(f => [f.uri, f.err]));
+      vs.forEach(v => { if (gone.has(v.uri)) { ok++; delete S.videos[v.id]; } else { bad++; v.delErr = why.get(v.uri) || 'not deleted'; } });
+    } catch (e) { bad = vs.length; ui.toast('Could not delete: ' + e.message); }
+  } else for (const v of vs) {
     try { await N.deleteDoc(v.uri); ok++; delete S.videos[v.id]; } catch (e) { bad++; v.delErr = e.message; }
   }
   save(); renderVideos(); stats();
@@ -819,6 +876,7 @@ async function deleteFiles(vs) {
 $('vid-list').addEventListener('click', e => {
   const b = e.target.closest('button');
   if (b && b.dataset.more) { e.stopPropagation(); const v = S.videos[b.dataset.more]; if (v) videoSheet(v); return; }
+  if (b && 'exact' in b.dataset) { deleteExactCopies(b); return; }
   if (b && (b.dataset.totrash || b.dataset.notdup || b.dataset.restore || b.dataset.delfile || 'alldups' in b.dataset || 'empty' in b.dataset)) {
     if (b.dataset.totrash) { const v = S.videos[b.dataset.totrash]; v.trashed = Date.now(); }
     if (b.dataset.notdup) { const v = S.videos[b.dataset.notdup]; delete v.dupOf; v.notDup = true; }
