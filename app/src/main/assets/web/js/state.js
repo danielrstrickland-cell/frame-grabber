@@ -41,7 +41,7 @@ function fresh() {
       color: '#e3262b',
       drive: { accounts: [], active: '', root: null },
       features: {},
-      model: { style: 'realistic', quality: 'auto', sunLive: true, sunHour: 14 },
+      model: { style: 'realistic', quality: 'auto', sunLive: true, sunHour: 14, sunMode: 'real', photoClose: true, photoBld: false },
       windLimit: 25,
       sync: { read: true, write: false, backupTree: '', backupName: '', lastAt: 0, lastFrom: '' },
       elevMode: 'both',

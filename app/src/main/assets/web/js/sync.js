@@ -20,8 +20,9 @@ export function normalize(raw) {
   let openings = Array.isArray(j.openings) ? j.openings : undefined;
   if (!openings && c.units) {
     const st = (p, k) => (p[k] && p[k].st) || 'none';
-    openings = Object.values(c.units).filter(p => st(p, 'shut') !== 'none' || st(p, 'rep') !== 'none' || st(p, 'scr') !== 'none').map(p => ({
+    openings = Object.values(c.units).filter(p => st(p, 'shut') !== 'none' || st(p, 'rep') !== 'none' || st(p, 'scr') !== 'none' || p.imp === 'impact' || p.imp === 'non').map(p => ({
       unit: String(p.unit || ''), area: String(p.area || ''), drop: p.drop || '', door: /balcon|slider|door|terrace|patio|lanai/i.test(p.area || ''),
+      imp: p.imp === 'impact' || p.imp === 'non' ? p.imp : '',
       shut: st(p, 'shut') === 'none' ? null : { st: p.shut.st, date: p.shut.date || '', removed: p.shut.removed || '', notified: p.shut.notified || '', notes: p.shut.notes || '' },
       scr: st(p, 'scr') === 'none' ? null : { st: p.scr.st, date: p.scr.date || '', back: p.scr.back || '' },
       rep: st(p, 'rep') === 'none' ? null : { st: p.rep.st, up: p.rep.up || '', in: p.rep.in || '', down: p.rep.down || '', notes: p.rep.notes || '' } }));

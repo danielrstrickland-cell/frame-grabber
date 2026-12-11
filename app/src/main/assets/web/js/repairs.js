@@ -2,6 +2,7 @@
 import { S, save, uid, esc, today, on, codes, codeOf, stagesList, stageIdx, stageColor, qtyFor, round2, sizeText, nextRepairNum, stackOf, floorOf, shotsFor } from './state.js';
 import { N, fileUrl } from './native.js';
 import { SURFACES } from './unitview.js';
+import { MARKS } from './rdecals.js';
 
 export function newRepair({ unit, drop, pos }) {
   const r = {
@@ -59,6 +60,7 @@ export function editRepair(ui, id, { fresh } = {}) {
       <div class="field"><label>${r.item ? 'Note on the type' : 'Type'}</label><input id="rp-type" value="${esc(r.type || '')}" placeholder="Concrete spall"></div>
       <div class="field"><label>Where on the unit</label><select id="rp-surf"><option value="">Not pinned</option>${Object.entries(SURFACES).map(([k, l]) => `<option value="${k}"${r.pos && r.pos.s === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
       <div class="field"><label>Location note</label><input id="rp-where" value="${esc(r.where || '')}" placeholder="Left of center, by the drain"></div>
+      <div class="field"><label>Marked out with</label><select id="rp-mk">${Object.entries(MARKS).map(([k, l]) => `<option value="${k}"${(r.mk || 'spray') === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></div>
     </div>
     <div class="rp-stages">${ST.map(([k, nm], i) => `<button data-stage="${esc(k)}" class="${r.st && r.st[k] ? 'on' : ''}" style="--c:${stageColor(i, ST.length)}">${esc(nm)}<small>${r.st && r.st[k] ? esc(r.st[k].date || '') : 'tap when done'}</small></button>`).join('')}</div>
     <div class="rp-dims">
@@ -115,6 +117,7 @@ export function editRepair(ui, id, { fresh } = {}) {
     const g = k => { const el = document.getElementById(k); return el ? el.value.trim() : null; };
     if (g('rp-item') == null) return;
     r.item = g('rp-item'); r.type = g('rp-type'); r.where = g('rp-where'); r.notes = g('rp-notes');
+    const mk = g('rp-mk'); if (mk && (mk !== 'spray' || r.mk)) r.mk = mk; // added only when picked: missing = blue spray
     const s = g('rp-surf');
     if (s && (!r.pos || r.pos.s !== s)) r.pos = { s, p: r.pos && r.pos.p || null };
     if (!s) r.pos = r.pos && r.pos.p ? r.pos : null;

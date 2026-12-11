@@ -43,6 +43,8 @@ main{flex:1;position:relative;min-height:0}
 .b-bar .sp{flex:1}
 .uv-hint{position:absolute;left:12px;right:12px;bottom:10px;margin:0;color:#fff;background:rgba(20,19,18,.72);border-radius:10px;padding:8px 12px;font-size:14px;pointer-events:none}
 .uv-hint:empty{display:none}
+.uv-note{position:absolute;right:12px;top:58px;color:#fff;background:rgba(20,19,18,.66);border-radius:999px;padding:5px 12px;font-size:13px;pointer-events:none}
+.uv-note:empty{display:none}
 .bcard{background:var(--panel2);border-radius:10px;padding:10px;margin-top:10px}
 .bcard h4{margin:0 0 4px;font-size:14px;color:var(--mute);font-weight:600}
 .bcard .big{font-size:22px;font-weight:800}
