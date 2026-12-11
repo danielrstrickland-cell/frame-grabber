@@ -788,7 +788,7 @@ function renderVideos() {
   if (vidMode === 'dups') {
     $('vid-list').innerHTML = `<div class="bar"><span class="grow muted small">Copies of the same video: same file under another name, or the same recording saved again. The one with your work on it is kept as the original.</span><button data-exact>Delete exact copies…</button><button class="danger" data-alldups>Move all ${dups.length} to trash</button></div>` +
       dups.map(v => { const o = S.videos[v.dupOf]; return `<div class="vrow" data-v="${esc(v.id)}"><span class="n">${esc(v.name)}</span>
-        <span class="row"><button class="chip" data-notdup="${esc(v.id)}">Not a duplicate</button><button class="chip danger" data-totrash="${esc(v.id)}">Move to trash</button></span>
+        <span class="row"><button class="chip" data-cmp="${esc(v.id)}">Compare</button><button class="chip" data-notdup="${esc(v.id)}">Not a duplicate</button><button class="chip danger" data-totrash="${esc(v.id)}">Move to trash</button></span>
         <span class="m">Copy of ${esc(o ? o.name : '?')}${o && o.folder !== v.folder ? ' in ' + esc(o.folder || '') : ''} · ${meta(v)}</span></div>`; }).join('');
     return;
   }
@@ -831,6 +831,65 @@ $('src-chips').addEventListener('click', e => {
  * Left alone, with the reason: copies with your work on them, a copy in Google Drive (a backup), one with the same name as its
  * original (it could be the very same file reached two ways), and any that only look alike (same recording time and length).
  */
+/**
+ * Side by side: a duplicate and the original the app matched it to (Daniel 12/11: "open the dupe and the original ... to compare
+ * myself"). Details, why they were matched, a byte-for-byte check, three frames from each at the same points, and buttons to open
+ * either one in the editor, keep both, or move the copy to the trash.
+ */
+function compareSheet(v) {
+  const o = S.videos[v.dupOf];
+  if (!o) { ui.toast('The original is gone'); return; }
+  const work = x => { const p = Object.values(S.shots).filter(s => s.videoId === x.id).length, n = (x.anns || []).length; return p || n ? `${p} photo${p === 1 ? '' : 's'}, ${n} markup${n === 1 ? '' : 's'}` : 'no work on it'; };
+  const mb = x => x.size ? (x.size / 1048576 >= 1024 ? (x.size / 1073741824).toFixed(2) + ' GB' : Math.round(x.size / 1048576) + ' MB') : '?';
+  const same = (a, b) => a === b ? ' class="ok"' : ' class="bad"';
+  const why = [];
+  if (v.fp && v.fp === o.fp) why.push('the start and end of the files are the same');
+  if (v.recorded && v.recorded === o.recorded && Math.round((v.duration || 0) / 500) === Math.round((o.duration || 0) / 500)) why.push('same recording time and length');
+  if (v.name === o.name && v.size === o.size) why.push('same name and size');
+  const shaLine = () => v.sha256 && o.sha256 ? (v.sha256 === o.sha256 && v.shaSize === o.shaSize ? '<b class="ok">Byte for byte: identical</b> (SHA-256 match)' : '<b class="bad">Byte for byte: different files</b>') : '<button class="chip" data-sha>Check byte for byte</button> <span class="muted small">reads both files in full</span>';
+  const col = (x, label) => `<div class="cmpcol"><div class="muted small">${label}</div><b>${esc(x.name)}</b>
+    <table class="small"><tr><td>Folder</td><td>${esc(x.folder || '')}</td></tr><tr><td>Size</td><td${same(v.size, o.size)}>${mb(x)}</td></tr>
+    <tr><td>Recorded</td><td${same(v.recorded || v.start, o.recorded || o.start)}>${esc(fmtDate(x.recorded || x.start))}</td></tr><tr><td>Length</td><td${same(Math.round((v.duration || 0) / 1000), Math.round((o.duration || 0) / 1000))}>${fmtClock((x.duration || 0) / 1000)}</td></tr>
+    <tr><td>Picture</td><td>${x.w && x.h ? x.w + ' × ' + x.h : '?'}</td></tr><tr><td>Unit</td><td>${esc(x.unit || 'none')}</td></tr><tr><td>Work</td><td>${work(x)}</td></tr></table>
+    <button class="chip" data-open="${esc(x.id)}">Open in the editor</button></div>`;
+  const at = [.1, .5, .9];
+  modal(`<h3>Compare</h3><p class="small">Matched because: ${why.length ? esc(why.join('; ')) : 'similar details'}. <span id="cmp-sha">${shaLine()}</span></p>
+    <div class="cmpgrid">${col(v, 'Copy')}${col(o, 'Original')}</div>
+    <p class="small muted" id="cmp-say">Getting frames at 10%, 50% and 90%…</p>
+    <div class="cmpframes">${at.map((f, i) => `<div class="cmprow"><img id="cmp-v${i}" alt=""><img id="cmp-o${i}" alt=""><span class="small" id="cmp-d${i}">${Math.round(f * 100)}%</span></div>`).join('')}</div>
+    <div class="bar"><button data-notdup>Not a duplicate</button><span class="grow"></span><button data-x>Close</button><button class="danger" data-trash>Move the copy to trash</button></div>`, async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.open) { closeModal(); ui.showView('editor'); editor.openVideo(S.videos[b.dataset.open]); return; }
+    if ('notdup' in b.dataset) { delete v.dupOf; v.notDup = true; closeModal(); regroup(); save(); renderVideos(); stats(); return; }
+    if ('trash' in b.dataset) { v.trashed = Date.now(); closeModal(); regroup(); save(); renderVideos(); stats(); return; }
+    if ('sha' in b.dataset) {
+      b.disabled = true; b.textContent = 'Reading both files…';
+      try {
+        for (const x of [o, v]) if (!(x.sha256 && x.shaSize)) { const h = await N.hashFile('uri', x.uri); x.sha256 = h.sha256; x.shaSize = h.size; x.shaAt = Date.now(); }
+        save(); const el = $('cmp-sha'); if (el) el.innerHTML = shaLine();
+      } catch (x) { b.textContent = "Couldn't read: " + x.message; }
+      return;
+    }
+    if ('x' in b.dataset) closeModal();
+  });
+  (async () => {
+    let alike = 0, got = 0;
+    for (let i = 0; i < at.length; i++) {
+      const sig = [];
+      for (const [x, k] of [[v, 'v'], [o, 'o']]) {
+        try {
+          const g = await N.grab(x.uri, Math.round((x.duration || 0) * at[i]), 'cmp_' + x.id + '_' + i, x.proxy || '');
+          const img = $('cmp-' + k + i); if (!img) return; // closed
+          img.src = fileUrl(g.file, Date.now()); sig.push(await frameSig(g.file));
+        } catch (err) { sig.push(null); }
+      }
+      const d = $('cmp-d' + i); if (!d) return;
+      if (sig[0] && sig[1]) { got++; const same = sigDiff(sig[0], sig[1]) < 6; if (same) alike++; d.innerHTML = `${Math.round(at[i] * 100)}% · ${same ? '<b class="ok">look the same</b>' : '<b class="bad">look different</b>'}`; }
+      else d.textContent = Math.round(at[i] * 100) + "% · couldn't get a frame";
+    }
+    const s = $('cmp-say'); if (s) s.textContent = got ? `${alike} of ${got} frame pairs look the same.` : "Couldn't get frames from these videos.";
+  })();
+}
 async function deleteExactCopies(btn) {
   const dups = Object.values(S.videos).filter(v => v.dupOf && !v.trashed), sure = [], left = [];
   const work = v => (v.anns || []).length + (v.clips || []).length + Object.values(S.shots).filter(s => s.videoId === v.id).length;
@@ -877,6 +936,7 @@ $('vid-list').addEventListener('click', e => {
   const b = e.target.closest('button');
   if (b && b.dataset.more) { e.stopPropagation(); const v = S.videos[b.dataset.more]; if (v) videoSheet(v); return; }
   if (b && 'exact' in b.dataset) { deleteExactCopies(b); return; }
+  if (b && b.dataset.cmp) { const v = S.videos[b.dataset.cmp]; if (v) compareSheet(v); return; }
   if (b && (b.dataset.totrash || b.dataset.notdup || b.dataset.restore || b.dataset.delfile || 'alldups' in b.dataset || 'empty' in b.dataset)) {
     if (b.dataset.totrash) { const v = S.videos[b.dataset.totrash]; v.trashed = Date.now(); }
     if (b.dataset.notdup) { const v = S.videos[b.dataset.notdup]; delete v.dupOf; v.notDup = true; }

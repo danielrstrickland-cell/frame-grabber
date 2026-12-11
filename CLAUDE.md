@@ -269,6 +269,9 @@ Read this first and open only the files the task touches.
 - 12/11 Delete exact copies (Duplicates view, `deleteExactCopies` in app.js): hashes each duplicate and its original in full (`hashFile`, SHA-256
   + size) and deletes only identical ones; skips copies with work on them, Drive copies (`apps.docs`), same name as the original (could be one
   file reached two ways), unreadable ones; shows both lists before deleting.
+- 12/11 Compare (Duplicates row chip `data-cmp`, `compareSheet(v)` in app.js): copy vs original side by side (details with matching cells in
+  green, why matched, `Check byte for byte` = SHA-256 of both), frames at 10/50/90% from each (`N.grab` ids `cmp_<id>_<i>`, `frameSig` /
+  `sigDiff` < 6 = look the same), Open in the editor, Not a duplicate, Move the copy to trash. Styles `.cmpgrid` / `.cmprow`.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
