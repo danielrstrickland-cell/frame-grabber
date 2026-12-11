@@ -1,0 +1,55 @@
+# Cloud copies (12/11): every 15 minutes, makes the tablet's playback copies of the videos that are in Google Drive and puts them in
+# "App sync/Frame Grabber copies". Needs the FG_DRIVE secret (made by the tablet: Settings > Videos and markup > Connect cloud copies).
+# Without it the run just says so and stops. See cloud/copies.mjs.
+name: Cloud copies
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+concurrency:
+  group: cloud-copies
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      work: ${{ steps.plan.outputs.work }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cloud
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - id: plan
+        env:
+          FG_DRIVE: ${{ secrets.FG_DRIVE }}
+        run: node cloud/copies.mjs plan
+  copy:
+    needs: plan
+    if: needs.plan.outputs.work != '[]' && needs.plan.outputs.work != ''
+    name: copy ${{ strategy.job-index }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.work) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: cloud
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: ffmpeg
+        run: sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq ffmpeg >/dev/null && ffmpeg -version | head -1
+      - name: copy
+        env:
+          FG_DRIVE: ${{ secrets.FG_DRIVE }}
+          JOB: ${{ matrix.job }}
+        run: node cloud/copies.mjs convert "$JOB"

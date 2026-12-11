@@ -219,6 +219,39 @@ public class Bridge {
         act.runOnUiThread(() -> act.pickTree(cb));
     }
 
+    // ---------- cloud copies (12/11, Cloud.java + .github/workflows/copies.yml) ----------
+    private final ExecutorService cloudEx = Executors.newSingleThreadExecutor(); // one download at a time
+
+    /** One-time Google sign-in in the browser; answers when the key is on the clipboard. */
+    @JavascriptInterface public void cloudConnect(String cb, String clientId, String secret) {
+        act.runOnUiThread(() -> {
+            try { Cloud.connect(act, cb, clientId, secret, act.server.port()); }
+            catch (Exception e) { act.reply(cb, false, JSONObject.quote(String.valueOf(e.getMessage()))); }
+        });
+    }
+
+    /** Puts the key from this session's sign-in on the clipboard again (false = none: sign in again). */
+    @JavascriptInterface public boolean cloudCopyAgain() {
+        String k = Cloud.lastKey;
+        if (k == null) return false;
+        act.runOnUiThread(() -> Cloud.copy(act, k));
+        return true;
+    }
+
+    @JavascriptInterface public void cloudList(String cb, String email, String root) {
+        bg(io, cb, () -> Cloud.list(act, email, root));
+    }
+
+    @JavascriptInterface public void cloudFetch(String cb, String email, String id, String rel) {
+        bg(cloudEx, cb, () -> Cloud.fetch(act, files(), email, id, rel));
+    }
+
+    /** Opens a web page in the browser. */
+    @JavascriptInterface public void openUrl(String url) {
+        if (url == null || !url.startsWith("https://")) return;
+        act.runOnUiThread(() -> { try { act.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {} });
+    }
+
     /** The storage volumes (SD card first) to use whole as a video source; asks for "Photos and videos" access first. */
     @JavascriptInterface public void mediaVolumes(String cb) {
         String[] perms = android.os.Build.VERSION.SDK_INT >= 33 ? new String[]{android.Manifest.permission.READ_MEDIA_VIDEO}

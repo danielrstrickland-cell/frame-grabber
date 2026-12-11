@@ -272,6 +272,22 @@ Read this first and open only the files the task touches.
 - 12/11 Compare (Duplicates row chip `data-cmp`, `compareSheet(v)` in app.js): copy vs original side by side (details with matching cells in
   green, why matched, `Check byte for byte` = SHA-256 of both), frames at 10/50/90% from each (`N.grab` ids `cmp_<id>_<i>`, `frameSig` /
   `sigDiff` < 6 = look the same), Open in the editor, Not a duplicate, Move the copy to trash. Styles `.cmpgrid` / `.cmprow`.
+- 12/11 Cloud copies (Daniel has no PC; the tablet's CPU decode is the floor): `.github/workflows/copies.yml` (every 15 min + manual,
+  concurrency group) runs `cloud/copies.mjs`: `plan` reads the newest "Frame Grabber cloud jobs.json" (written by the tablet into App sync),
+  lists "App sync/Frame Grabber copies", finds each original in Drive by exact name + size, writes "Frame Grabber cloud status.json"
+  {at, done, queued, notInDrive, failed} and a matrix of up to 24 base64 jobs (logs never name videos); `convert` downloads, runs
+  `ffArgs` (= the tablet's s1080 `cs` picture: fps 30, short side 1080, colorspace after resize, libx264 veryfast crf 20, AAC) and
+  uploads "<name>__<size>.mp4" (failure = "<name>__<size>.failed.txt", retried after a day). Key = secret FG_DRIVE = base64
+  {c, s, r} (Desktop OAuth client id, secret, refresh token); no secret = the run says so and stops. Tested against a mock Drive.
+  Tablet: `Cloud.java` (connect = browser sign-in, PKCE, loopback redirect to LocalServer `/oauth`, key to the clipboard marked sensitive,
+  never saved; `list` / `fetch` = Drive listAll + downloadTo into proxy/<id>_s1080.mp4 via .part), Bridge `cloudConnect / cloudCopyAgain /
+  cloudList / cloudFetch / openUrl`. Page `js/cloud.js`: `needsCloud` (no full copy, needsCopy !== false), `cloudJobsSoon` (from
+  ui.changed), `cloudCheck` (start, every 5 min, after rescan, Check now), `cloudState` coming/failed/notInDrive, `S.cloudStatus`,
+  `S.settings.cloud` {on, sent, checked, err}; Settings card `cloud-card` (`cloudHtml`); copyState "Cloud copy coming" / "Downloading copy";
+  prepTodo skips videos coming from the cloud. Rescan's probe now keeps vcodec/hdr/needsCopy/hwPlays/bt2020.
+- 12/11 Quick look: `Soft.quick` (`-skip_frame nokey`, 720p, `-fps_mode vfr`, AAC; tested ~9x faster than a full copy on a 4K HLG sample),
+  `Clips.proxy` mode 'quick', editor player `copyQuick` first for HDR / hwPlays=false videos with no full copy (`fullCopy()` in cloud.js
+  ignores it); never remembered as the winner nor set as `v.proxy`.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

@@ -281,6 +281,15 @@ public final class Clips {
             // first the tablet's own decoder the way players set it up; Media3 Transformer if that fails
             // 720: quick and small. s1080: sharp, 30 fps. anything else: 1080p at the video's own frame rate.
             final boolean small = "720".equals(mode), sharp = "s1080".equals(mode), m3only = "m3".equals(mode);
+            if ("quick".equals(mode)) {
+                // quick look (12/11): only the key frames, about one picture a second, made many times faster than a full copy
+                final long qDur = dur;
+                new Thread(() -> {
+                    try { Soft.quick(ctx, uri, out, done::progress, qDur); main.post(() -> done.ok(out)); }
+                    catch (Throwable e) { final String msg = String.valueOf(e.getMessage()); main.post(() -> done.fail(msg)); }
+                }, "fg-quick").start();
+                return;
+            }
             final long fDur = dur;
             final double fFps = fps;
             final int srcShort = Math.min(w, h);

@@ -282,6 +282,8 @@ export function createEditor(ui, onNote) {
     copy: { label: 'full 1080p copy (every frame)', copy: '1080' },
     copy720: { label: 'quick 720p copy', copy: '720' },
     copyM3: { label: 'copy made a second way', copy: 'm3' },
+    // 12/11: key frames only (about one picture a second), made many times faster; used until a full copy is there
+    copyQuick: { label: 'quick look (one picture a second)', copy: 'quick', quick: true },
     phoneCopy: { label: "720p copy in the phone's player", copy: '720', native: 'hw' },
   };
   const kindOf = v => (v.vcodec || 'unknown') + (v.hdr ? '+hdr' : '');
@@ -292,8 +294,13 @@ export function createEditor(ui, onNote) {
     const want = { quick: 'copy720', sharp: 'copySharp', full: 'copy' }[S.settings.copyQuality] || 'copySharp';
     const copies = [want].concat(['copySharp', 'copy720', 'copy'].filter(k => k !== want));
     const base = v.needsCopy || !v.vcodec || v.vcodec === 'unknown' ? ['phone', 'phoneSw', copies[0], copies[1], 'phoneCopy', copies[2], 'copyM3', 'web'] : ['web', 'phone', 'phoneSw', copies[0], copies[1], 'phoneCopy', copies[2], 'copyM3'];
-    // a copy at the quality asked for is already there (made by "Prepare all videos"): straight to it
+    // a copy at the quality asked for is already there (made by "Prepare all videos" or the cloud): straight to it
     if ((v.proxies || {})[PLAYERS[want].copy]) return [want].concat(base.filter(k => k !== want));
+    // any full copy there (another quality): use it before making a new one
+    const have = ['copySharp', 'copy720', 'copy'].find(k => (v.proxies || {})[PLAYERS[k].copy]);
+    if (have) return [have].concat(base.filter(k => k !== have));
+    // no full copy yet on a video that needs one: the quick look first, so you can start in a minute or two
+    if (S.settings.quickLook !== false && (v.hdr || v.hwPlays === false)) return ['copyQuick'].concat(base.filter(k => k !== 'phone' && k !== 'phoneSw' || v.hwPlays !== false));
     let won = (S.settings.playback || {})[kindOf(v)];
     if (won === 'copy720' || won === 'copySharp' || won === 'copy') won = want; // a copy is what works: make it at the quality asked for
     const order = won && PLAYERS[won] ? [won].concat(base.filter(k => k !== won)) : base;
@@ -350,9 +357,12 @@ export function createEditor(ui, onNote) {
     E.try = null;
     $('ed-msg').hidden = true;
     const P = PLAYERS[t.key];
-    if (P.copy) t.v.proxy = (t.v.proxies || {})[P.copy] || t.v.proxy;
+    if (P.copy && !P.quick) t.v.proxy = (t.v.proxies || {})[P.copy] || t.v.proxy; // the quick look is never used as a stand-in for the original
     S.settings.playback = S.settings.playback || {};
-    if (S.settings.playback[kindOf(t.v)] !== t.key) { S.settings.playback[kindOf(t.v)] = t.key; }
+    if (P.quick) {
+      // not remembered as the way for this kind of video: a full copy takes over as soon as one is there
+      setTimeout(() => { if (E.video === t.v && E.try === null) { showMsg('Quick look: about one picture a second, sound and timing exact. Photos you grab still come from the original at full quality. The smooth copy comes from Prepare all videos or the cloud.'); setTimeout(() => { $('ed-msg').hidden = true; }, 9000); } }, 300);
+    } else if (S.settings.playback[kindOf(t.v)] !== t.key) { S.settings.playback[kindOf(t.v)] = t.key; }
     E.playerName = P.label;
     logEvent('player', t.v.name + ' played with the ' + P.label + (t.errs.length ? ' after: ' + t.errs.join(' | ') : ''));
     save();

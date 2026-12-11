@@ -100,6 +100,12 @@ public class LocalServer extends Thread {
                 serveMedia(out, q.get("u"), headers.get("range"), head);
             } else if (path.equals("/file") && token.equals(q.get("k"))) {
                 serveFile(out, q.get("p"), headers.get("range"), head);
+            } else if (path.equals("/oauth")) {
+                // the browser coming back from the one-time Google sign-in for cloud copies (checked by its state value in Cloud)
+                byte[] body = Cloud.onRedirect(q).getBytes(StandardCharsets.UTF_8);
+                out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
+                out.write(body);
+                out.flush();
             } else {
                 status(out, 404, "Not Found");
             }

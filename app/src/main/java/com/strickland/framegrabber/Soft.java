@@ -329,6 +329,39 @@ final class Soft {
      * Tries the tablet's H.264 encoder, then two software encoders. Whole-video copies use the way the speed test
      * found fastest for this kind of video (and run the test the first time).
      */
+    /**
+     * Quick look (12/11): decodes only the key frames (about one a second on iPhone video), so the copy is made many times faster
+     * than a full one. It plays choppy but keeps every picture at its real time and the whole sound track, so you can review and
+     * find the spots; a photo grabbed from it still comes from the original at full quality (Bridge.grab reads the original first).
+     */
+    static void quick(Context ctx, Uri uri, File out, Transcode.Progress p, long durMs) throws Exception {
+        out.getParentFile().mkdirs();
+        boolean cs = wide(ctx, uri);
+        String vf = "format=yuv420p," + scale(720, cs ? "cs" : "") + (cs ? ",colorspace=all=bt709:iall=bt2020:fast=1:format=yuv420p" : "") + ",format=";
+        String[][] encs = {{"h264_mediacodec", "nv12", "-b:v", "3M"}, {"libopenh264", "yuv420p", "-b:v", "3M"}, {"mpeg4", "yuv420p", "-q:v", "5"}};
+        List<String> fails = new ArrayList<>();
+        final long began = System.currentTimeMillis();
+        for (String[] e : encs) {
+            out.delete();
+            List<String> a = new ArrayList<>(Arrays.asList("-y", "-hide_banner", "-skip_frame", "nokey", "-i", input(ctx, uri),
+                    "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-vf", vf + e[1], "-fps_mode", "vfr",
+                    "-c:v", e[0], e[2], e[3], "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                    "-c:a", "aac", "-b:a", "96k", "-ac", "2", "-movflags", "+faststart", "-max_muxing_queue_size", "4096", out.getAbsolutePath()));
+            try {
+                exec(a, durMs, p, 0);
+                if (playable(out)) {
+                    last = "quick look (key frames only), " + e[0] + ", " + (System.currentTimeMillis() - began) / 1000 + " s";
+                    return;
+                }
+                fails.add(e[0] + ": the file it wrote has no picture");
+            } catch (Exception x) {
+                if (STOPPED.equals(x.getMessage())) { out.delete(); throw x; }
+                fails.add(e[0] + ": " + x.getMessage());
+            }
+        }
+        throw new Exception("quick look failed: " + String.join(" · ", fails));
+    }
+
     static void copy(Context ctx, Uri uri, File out, Transcode.Progress p, int maxShort, int fpsCap, long durMs, long ssMs, long lenMs, double srcFps, int srcShort) throws Exception {
         // sharp enough that a paused frame holds up on the tablet's screen
         String rate = maxShort <= 720 ? "5M" : maxShort <= 1080 ? (fpsCap > 0 && fpsCap < 60 ? "8M" : "16M") : "30M";

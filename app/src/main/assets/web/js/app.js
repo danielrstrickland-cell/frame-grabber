@@ -12,6 +12,7 @@ import { createEditor } from './editor.js';
 import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
 import { checkedRows, STATUS } from './checklist.js';
 import { HELP } from './help.js';
+import { cloud, fullCopy, cloudOn, cloudState, cloudJobsSoon, cloudCheck, cloudSummary, GITHUB_SECRET, GOOGLE_KEYS, GOOGLE_AUDIENCE } from './cloud.js';
 
 const $ = id => document.getElementById(id);
 loadState();
@@ -32,7 +33,7 @@ const ui = {
     if (v === 'settings') renderSettings();
     try { setTimeout(() => editor.placeNative(), 0); } catch (e) {}
   },
-  changed() { dailySoon(); photosSoon(); stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
+  changed() { dailySoon(); photosSoon(); cloudJobsSoon(); stats(); if (building) building.refresh(); if (closeup) closeup.refresh(); if (view === 'videos') renderVideos(); if (view === 'building') renderUnitCard(); pushSoon(); },
   pickUnit, confirm: confirmBox,
   modal: (h, f) => modal(h, f), closeModal: () => closeModal(),
 };
@@ -592,6 +593,7 @@ async function rescan(quiet) {
         v.duration = p.duration || 0; v.w = p.width; v.h = p.height; v.location = p.location || '';
         v.start = p.recorded ? p.recorded : (v.modified - v.duration);
         v.recorded = p.recorded || 0;
+        ['vcodec', 'hdr', 'needsCopy', 'hwPlays', 'bt2020'].forEach(k => { if (p[k] != null) v[k] = p[k]; }); // cloud copies need to know which need one
         v.probed = true;
       } catch (e) { v.probed = true; }
       save();
@@ -613,7 +615,12 @@ async function rescan(quiet) {
   } finally {
     scanning = false; $('src-scan').textContent = 'Rescan'; ui.changed();
   }
+  cloudCheck(cloudChanged);
 }
+// cloud copies: look for finished ones at start, every 5 minutes and after each scan
+const cloudChanged = () => { if (view === 'videos') renderVideos(); const c = document.getElementById('cloud-card'); if (c) c.innerHTML = cloudHtml(); };
+setTimeout(() => cloudCheck(cloudChanged), 5000);
+setInterval(() => cloudCheck(cloudChanged), 5 * 60e3);
 const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
 
 /**
@@ -734,8 +741,11 @@ let vidMode = 'list', vidShow = 'all', prepNow = null;
 function copyState(v) {
   const st = prepNow || {};
   if (st.running && st.name && st.name === v.name) return ['run', '◐ Copying' + (st.pct ? ' ' + st.pct + '%' : '')];
-  if (v.proxies && Object.keys(v.proxies).length) return ['ok', '● Copy ready'];
+  if (fullCopy(v)) return ['ok', '● Copy ready'];
   if (v.noCopy) return ['asis', '● Plays as it is'];
+  if (cloud.fetching === v.id) return ['run', '☁ Downloading copy ' + (cloud.pct || 0) + '%'];
+  if (cloudState(v) === 'coming') return ['wait', '☁ Cloud copy coming' + ((v.proxies || {}).quick ? ' · quick look ready' : '')];
+  if ((v.proxies || {}).quick) return ['wait', '◐ Quick look ready · no full copy yet'];
   if (v.copyErr) return /No root for|I\/O er|ENOENT|not found/i.test(v.copyErr) ? ['bad', '▲ Card or file was missing · try again'] : ['bad', '▲ Copy failed'];
   return ['wait', st.running ? '○ Waiting for a copy' : '○ No copy yet'];
 }
@@ -976,7 +986,7 @@ const copyMode = () => ({ quick: '720', sharp: 's1080', full: '1080' }[S.setting
 const gb = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round((b || 0) / 1e6) + ' MB';
 // smallest first, so the most videos are ready soonest (the 4K ones take the longest)
 const doneCopies = () => Object.values(S.videos).filter(v => v.unit && !v.trashed && v.proxies && Object.keys(v.proxies).length && unitStatus(v.unit) === 'done');
-const prepTodo = () => { const m = copyMode(); return Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && !v.noCopy && !(v.proxies || {})[m]).sort((a, b) => (a.size || 0) - (b.size || 0)); };
+const prepTodo = () => { const m = copyMode(); return Object.values(S.videos).filter(v => !v.trashed && !v.dupOf && !v.noCopy && !(v.proxies || {})[m] && cloudState(v) !== 'coming').sort((a, b) => (a.size || 0) - (b.size || 0)); };
 function prepHtml() {
   const st = prep || {}, todo = prepTodo(), m = copyMode();
   if (st.running) {
@@ -995,6 +1005,43 @@ function prepHtml() {
     ${doneCopies().length ? `<button id="s-prepdone">Delete copies of finished units (${doneCopies().length} video${doneCopies().length > 1 ? 's' : ''})</button>` : ''}
     ${st.used ? `<button id="s-prepdel" class="${delArmed ? 'danger' : ''}">${delArmed ? 'Tap again to delete the copies' : 'Delete all copies (frees ' + gb(st.used) + ')'}</button>` : ''}</div>`;
 }
+// ---------- cloud copies (cloud.js): setup and status ----------
+let cloudStep = '';
+function cloudHtml() {
+  const c = S.settings.cloud || {};
+  if (c.on && cloudStep !== 'paste') return `<p class="small">GitHub makes copies of the videos that are in your Google Drive and the tablet downloads them, instead of converting here.</p>
+    <p class="small"><b>${esc(cloudSummary())}</b></p>
+    <div class="row wrap"><button id="s-cnow"${cloud.checking ? ' disabled' : ''}>${cloud.checking ? 'Checking…' : 'Check now'}</button><button id="s-cpaste">Set up the key again</button><button id="s-coff">Turn off</button></div>`;
+  if (cloudStep === 'paste') return `<p class="small"><b>Signed in. The key is copied.</b> Last step: open GitHub, name the secret <b>FG_DRIVE</b>, paste the key into Secret and tap Add secret. Nobody can read it there afterwards, not even you.</p>
+    <div class="row wrap"><button class="go" data-url="${GITHUB_SECRET}">Open GitHub</button><button id="s-ccopy">Copy the key again</button><button id="s-cdone">Done</button></div>`;
+  return `<p class="small">Much faster than copying on the tablet: GitHub makes the copies of the videos that are in your Google Drive, and the tablet downloads them. One-time setup:</p>
+    <ol class="small"><li>In Google Cloud, make a key: Create credentials > OAuth client ID > Desktop app. <button class="chip" data-url="${GOOGLE_KEYS}">Open</button></li>
+    <li>Set the app's audience to <b>In production</b> (Publish app), or the key stops after 7 days. <button class="chip" data-url="${GOOGLE_AUDIENCE}">Open</button></li>
+    <li>Paste the two parts here, tap Connect and sign in to Google. Google may say the app isn't verified: it's yours, tap Advanced, then Go to it.</li></ol>
+    <label class="small">Client ID <input id="s-cid" autocomplete="off" placeholder="….apps.googleusercontent.com"></label>
+    <label class="small">Client secret <input id="s-csec" autocomplete="off" type="password"></label>
+    <div class="row wrap"><button class="go" id="s-cconn">Connect cloud copies</button></div>`;
+}
+const openUrl = u => { if (nativeHas('openUrl') && isTablet) N.openUrl(u); else window.open(u, '_blank'); };
+document.addEventListener('click', async e => {
+  const b = e.target.closest('#cloud-card button'); if (!b) return;
+  const card = $('cloud-card');
+  if (b.dataset.url) { openUrl(b.dataset.url); return; }
+  if (b.id === 's-cconn') {
+    const id = $('s-cid').value.trim(), sec = $('s-csec').value.trim();
+    if (!/\.apps\.googleusercontent\.com$/.test(id) || !sec) { ui.toast('Paste the Client ID (ends in .apps.googleusercontent.com) and the Client secret first'); return; }
+    b.disabled = true; b.textContent = 'Waiting for Google sign-in in the browser…';
+    try { await N.cloudConnect(id, sec); S.settings.cloud = Object.assign(S.settings.cloud || {}, { on: true, at: Date.now(), sent: '' }); save(); cloudStep = 'paste'; logEvent('cloud', 'connected'); cloudJobsSoon(); }
+    catch (x) { ui.toast('Not connected: ' + x.message); }
+    card.innerHTML = cloudHtml(); return;
+  }
+  if (b.id === 's-ccopy') { ui.toast(N.cloudCopyAgain() ? 'Key copied again' : 'The key is only kept until the app closes: tap Set up the key again'); return; }
+  if (b.id === 's-cdone') { cloudStep = ''; card.innerHTML = cloudHtml(); cloudCheck(cloudChanged); return; }
+  if (b.id === 's-cpaste') { S.settings.cloud.on = false; save(); cloudStep = ''; card.innerHTML = cloudHtml(); return; }
+  if (b.id === 's-coff') { S.settings.cloud.on = false; save(); card.innerHTML = cloudHtml(); ui.toast('Cloud copies off on this tablet. GitHub keeps the key until you delete the FG_DRIVE secret.'); return; }
+  if (b.id === 's-cnow') { b.disabled = true; b.textContent = 'Checking…'; cloudJobsSoon(); const n = await cloudCheck(cloudChanged); ui.toast(n ? n + ' cloud cop' + (n === 1 ? 'y' : 'ies') + ' downloaded' : 'Nothing new from the cloud yet'); card.innerHTML = cloudHtml(); }
+});
+
 // ---------- updates: the newest build on GitHub, checked at start (at most every 6 hours) and from About ----------
 let upd = null, updPct = -1, updBusy = false;
 const updNew = () => upd && upd.latest > upd.have && upd.url;
@@ -1139,6 +1186,7 @@ function renderSettings() {
     <div class="card"><h3>Playback copy quality</h3><p class="muted small">iPhone HDR videos can't be decoded by this tablet's chip, so the app makes a copy to play. Sharper copies take longer to make; each video is only copied once. Grab photo always uses the original at full size, whatever you pick here.</p>
     <div class="row wrap">${[['quick', 'Quick · 720p'], ['sharp', 'Sharp · 1080p'], ['full', 'Full · 1080p, every frame (slowest)']].map(([k, l]) => `<button data-copyq="${k}" class="${(st.copyQuality || 'sharp') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="card"><h3>Prepare all videos</h3><div id="prep-card">${prepHtml() + learnedHtml()}</div></div>
+    ${nativeHas('cloudList') ? `<div class="card"><h3>Cloud copies</h3><div id="cloud-card">${cloudHtml()}</div></div>` : ''}
     <div class="card"><h3>Full tablet test</h3><p class="muted small">Run it once, plugged in, with the screen on: about 15 to 20 minutes. It times the 3D model, the video decoders and every way of making copies, storage and Drive, and saves the numbers to Drive so the app can be set up for this tablet. It changes no setting by itself.</p>
     <div id="ttest-card">${ttestHtml()}</div></div>
     <div class="card"><h3>Video players</h3><p class="muted small">Each video tries several ways to play: the web player, the phone's own player (hardware, then software decoder), and playback copies. The way that works is remembered for that kind of file.</p>

@@ -193,6 +193,36 @@ public final class Drive {
         return read(c.getInputStream());
     }
 
+    /** Every file in {parent} (not folders), with sizes: [{id, name, size}]. */
+    static JSONArray listAll(String token, String parent) throws Exception {
+        JSONArray out = new JSONArray();
+        String page = null;
+        do {
+            String query = "'" + q(parent) + "' in parents and trashed=false and mimeType!='" + FOLDER + "'";
+            String url = "https://www.googleapis.com/drive/v3/files?pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&fields=nextPageToken,files(id,name,size)&q="
+                    + URLEncoder.encode(query, "UTF-8") + (page != null ? "&pageToken=" + URLEncoder.encode(page, "UTF-8") : "");
+            JSONObject r = send("GET", url, token, null);
+            JSONArray f = r.optJSONArray("files");
+            for (int i = 0; f != null && i < f.length(); i++) out.put(f.getJSONObject(i));
+            page = r.optString("nextPageToken", null);
+        } while (page != null && !page.isEmpty());
+        return out;
+    }
+
+    /** A file's content straight to disk. */
+    static void downloadTo(String token, String id, java.io.File out, Progress p) throws Exception {
+        HttpURLConnection c = open("GET", "https://www.googleapis.com/drive/v3/files/" + id + "?alt=media&supportsAllDrives=true", token);
+        c.setReadTimeout(120000);
+        int code = c.getResponseCode();
+        if (code >= 400) throw new HttpError(code, read(c.getErrorStream()));
+        long total = c.getContentLengthLong(), got = 0;
+        try (InputStream in = c.getInputStream(); java.io.OutputStream o = new java.io.FileOutputStream(out)) {
+            byte[] buf = new byte[1 << 20]; int n;
+            while ((n = in.read(buf)) > 0) { o.write(buf, 0, n); got += n; if (p != null) p.on(got, total); }
+        }
+        if (total > 0 && got != total) throw new Exception("download stopped at " + got + " of " + total + " bytes");
+    }
+
     interface Progress { void on(long sent, long total); }
     interface Source { InputStream open() throws IOException; }
 
