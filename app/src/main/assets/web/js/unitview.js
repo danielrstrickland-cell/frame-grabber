@@ -76,8 +76,12 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
   const say = t => { if (note.textContent !== t) note.textContent = t; };
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   const dpr = () => Math.min(2, window.devicePixelRatio || 1);
+  // fg-49: the tablet test showed the close-up is held back by the number of pixels (49 ms a frame at full sharpness), so while the
+  // view moves it is drawn with fewer (mv x the full ratio, adapting toward 16 ms a frame) and at full sharpness as soon as it rests
+  const MV_MIN = .4; let mv = .5, mvHold = 0, mvFast = 0;
   let pr = dpr();
   renderer.setPixelRatio(pr);
+  const setPR = v => { if (Math.abs(v - pr) < .04) return false; pr = v; renderer.setPixelRatio(pr); resize(); return true; };
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.AgXToneMapping;
   const scene = new THREE.Scene(), overlay = new THREE.Scene();
@@ -131,7 +135,7 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
   textures(opts.deck).then(t => {
     if (!alive) return;
     const put = (m, x, ns) => { m.map = x.map; m.normalMap = x.normal; m.normalScale = new THREE.Vector2(ns, ns); m.color.set(0xffffff); m.needsUpdate = true; };
-    put(M.stucco, t.st, .6); put(M.tile, t.tl, 1); if (t.co) put(M.coated, t.co, .5); if (t.cc) put(M.concrete, t.cc, .8); dirty = 4; ptStale = true;
+    put(M.stucco, t.st, .6); put(M.tile, t.tl, 1); if (t.co) put(M.coated, t.co, .5); if (t.cc) put(M.concrete, t.cc, .8); dirty = 4; ptStale = staleHard = true;
   });
 
   // ---------- the model as a handful of meshes ----------
@@ -324,7 +328,7 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
     try {
       const kept = noKeep ? null : await loadBake(key);
       if (!alive || run !== bakeRun) return;
-      if (kept && applyBake(kept, 'kept')) { skyPicture(sk).then(pic => { if (alive && run === bakeRun) { setSkyPicture(pic); ptStale = true; } }).catch(() => {}); bakeStats.kept = Math.round(performance.now() - t0); say(''); resolveBaked(bakeStats); return; }
+      if (kept && applyBake(kept, 'kept')) { skyPicture(sk).then(pic => { if (alive && run === bakeRun) { setSkyPicture(pic); ptStale = staleHard = true; } }).catch(() => {}); bakeStats.kept = Math.round(performance.now() - t0); say(''); resolveBaked(bakeStats); return; }
       if (first) {
         say('Working out the light…');
         const q = await bakeUnit(opts, sk, 'quick', f => say('Working out the light… ' + Math.round(f * 25) + '%'));
@@ -332,7 +336,7 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
         applyBake(q, 'quick'); bakeStats.quick = q.stats;
       }
       // the sky picture (backdrop and reflections) is drawn by the same workers, between the quick and the full pass
-      skyPicture(sk).then(pic => { if (alive && run === bakeRun) { setSkyPicture(pic); ptStale = true; } }).catch(() => {});
+      skyPicture(sk).then(pic => { if (alive && run === bakeRun) { setSkyPicture(pic); ptStale = staleHard = true; } }).catch(() => {});
       const f = await bakeUnit(opts, sk, 'full', p => say((first ? 'Working out the light… ' : 'Light for the new sun position… ') + Math.round((first ? 25 : 0) + p * (first ? 75 : 100)) + '%'));
       if (!alive || run !== bakeRun) return;
       applyBake(f, 'full'); bakeStats.full = f.stats; say('');
@@ -345,15 +349,18 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
   }
   light(true);
   // the sun moves: when it has gone about 3 degrees, the light is worked out again in the background
-  const sunTimer = setInterval(() => { const s = skyNow(); if (s.elev !== sky.elev || s.azim !== sky.azim) reSun(s); }, 60000);
+  const sunTimer = setInterval(() => { if (photoState === 'on') return; /* a traced picture in progress keeps its sun: checked again next minute */ const s = skyNow(); if (s.elev !== sky.elev || s.azim !== sky.azim) reSun(s); }, 60000);
   function reSun(s) { sky = s || skyNow(); setSun(); photoLeave(); ptStale = true; dirty = 4; light(false); }
 
   // ---------- photo mode ----------
-  const SHOW = 6; // the traced picture goes up once it has this many passes (before that it is grainier than the fast view)
-  let photo = null, photoState = 'off', ptStale = true, photoErr = '', lastMove = performance.now(), shown = 0;
-  const photoWanted = () => !bench && (S.settings.model || {}).photoClose !== false && !photoErr && !glLost && !!skyTex && (baked === 'full' || baked === 'kept' || !!bakeStats.err);
+  // staleHard: the change shows in the traced picture (textures, sky), so it starts again; other changes (repairs redrawn on a save)
+  // wait until you move, so a save or sync in the background doesn't throw away a picture that is half done
+  let staleHard = false;
+  let photo = null, photoState = 'off', ptStale = true, photoErr = '', lastMove = performance.now() - 1000, shown = false;
+  const photoCan = () => !bench && (S.settings.model || {}).photoClose !== false && !photoErr && !glLost && !!skyTex;
+  const photoWanted = () => photoCan() && (baked === 'full' || baked === 'kept' || !!bakeStats.err);
   function photoOff(why) { photoErr = why; photoState = 'off'; say(''); }
-  function photoLeave() { if (photoState === 'on') { photoState = 'ready'; dirty = 2; say(''); } }
+  function photoLeave() { if (photoState === 'on') { photoState = 'ready'; shown = false; dirty = 2; say(''); } }
   /** The traced copy of the scene: clear glass that really refracts, the sun as a disc in the sky instead of a lamp. */
   function tracePrep() {
     if (!envSun && skyTex) envSun = withSun(SK, skyTex.userData.pic.data, skyTex.userData.pic.w, skyTex.userData.pic.h);
@@ -364,12 +371,12 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
     try { photo.prepare(scene, camera); } finally {
       swapped.forEach(([m, mat]) => { m.material = mat; }); scene.add(sun); scene.environment = null; scene.background = bg;
     }
-    ptStale = false;
+    ptStale = staleHard = false;
   }
   async function photoStart() {
     photoState = 'loading';
     try {
-      if (!photo) { const { createPhoto } = await import('./rphoto.js'); photo = await createPhoto(renderer, { kind: 'close', scale: Math.min(1, 1 / renderer.getPixelRatio()) }); }
+      if (!photo) { const { createPhoto } = await import('./rphoto.js'); photo = await createPhoto(renderer, { kind: 'close', scale: Math.min(1, 1 / dpr()) }); }
       if (!alive) return;
       photoState = 'ready';
     } catch (e) { photoOff(e.message); logEvent('model', 'photo mode is not available here: ' + e.message); }
@@ -447,29 +454,39 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
     const moved = camera.position.distanceToSquared(camP) > 1e-6 || 1 - Math.abs(camera.quaternion.dot(camQ)) > 1e-9;
     if (moved) { camP.copy(camera.position); camQ.copy(camera.quaternion); }
     if (moved || pointerDown) { lastMove = now; photoLeave(); }
-    if (ptStale && photoState === 'on') photoLeave(); // the scene changed under the traced picture: build it again
-    if (moved) {
-      // too slow to turn smoothly at this sharpness: draw fewer pixels while moving
-      slowAcc += dt; if (++slowN >= 20) { if (slowAcc / slowN > 48 && pr > 1) { pr = Math.max(1, pr - .5); renderer.setPixelRatio(pr); resize(); if (photo) photo.setScale(Math.min(1, 1 / pr)); } slowAcc = slowN = 0; }
-    } else slowAcc = slowN = 0;
-    const still = now - lastMove;
-    if (photoWanted() && still > 1000) {
-      if (photoState === 'off') photoStart();
-      else if (photoState === 'ready') {
-        try { if (ptStale) { say('Photo mode: getting ready…'); tracePrep(); } else photo.moved(); photoState = 'on'; shown = 0; }
-        catch (e) { photoOff(e.message); logEvent('model', 'photo mode stopped: ' + e.message); }
+    if (ptStale && staleHard && photoState === 'on') { logEvent('model', 'close-up photo started again at ' + Math.floor(photo.samples) + ' passes: textures or sky changed'); photoLeave(); }
+    const still = now - lastMove, busy = moved || pointerDown || still < 220;
+    if (busy) {
+      if (setPR(Math.max(.75, dpr() * mv))) slowAcc = slowN = 0;
+      if (moved && dt < 250) {
+        slowAcc += dt;
+        if (++slowN >= 15) {
+          const avg = slowAcc / slowN; slowAcc = slowN = 0;
+          if (avg > 19 && mv > MV_MIN) { mv = Math.max(MV_MIN, mv - (avg > 30 ? .15 : .08)); mvHold = now + 4000; mvFast = 0; }
+          else if (avg < 13.5 && mv < 1 && now > mvHold) { if (++mvFast >= 3) { mv = Math.min(1, mv + .1); mvFast = 0; } }
+          else mvFast = 0;
+        }
       }
+    } else { slowAcc = slowN = 0; if (setPR(dpr())) dirty = Math.max(dirty, 2); } // at rest: full sharpness again (well before photo mode's 1 s)
+    // photo mode is fetched, its scene built and its shaders compiled while you look around, so the first picture comes quickly
+    if (photoCan() && !pointerDown && still > 300) {
+      if (photoState === 'off') photoStart();
+      else if (photoState === 'ready' && ptStale) { try { tracePrep(); } catch (e) { photoOff(e.message); logEvent('model', 'photo mode stopped: ' + e.message); } }
+    }
+    if (photoWanted() && still > 1000 && photoState === 'ready' && !ptStale) {
+      try { if (pr !== dpr()) setPR(dpr()); photo.moved(); photoState = 'on'; shown = false; }
+      catch (e) { photoOff(e.message); logEvent('model', 'photo mode stopped: ' + e.message); }
     }
     if (photoState === 'on') {
       try {
-        if (photo.samples < photo.maxSamples) {
-          const s = photo.step();
-          if (s >= SHOW) { drawPhoto(); shown = s; say('Photo mode · ' + Math.floor(s) + ' passes'); return; }
-          say('Photo mode: first passes… ' + Math.floor(s) + ' of ' + SHOW);
+        if (!photo.done) {
+          photo.step();
+          say(photo.label);
+          if (photo.shown) { drawPhoto(); shown = true; return; }
         } else return;
       } catch (e) { photoOff(e.message); logEvent('model', 'photo mode stopped: ' + e.message); }
     }
-    if (photoState === 'on' && shown >= SHOW) return; // the traced picture stays up
+    if (photoState === 'on' && shown) return; // the traced picture stays up
     if (moved || dirty > 0 || pointerDown) { drawFast(); if (dirty > 0) dirty--; }
   }
   resize(); setPreset('free'); drawMarks();
@@ -483,29 +500,32 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
     dims: d, opts,
     /** The settings changed (photo mode switch, sun). */
     settingsChanged() { const s = skyNow(); if (s.elev !== sky.elev || s.azim !== sky.azim) reSun(s); if (!photoWanted()) photoLeave(); else lastMove = performance.now() - 400; dirty = 4; },
-    snapshot() { if (photoState === 'on' && shown >= SHOW) drawPhoto(); else drawFast(); return canvas.toDataURL('image/jpeg', .9); },
+    snapshot() { if (photoState === 'on' && shown) drawPhoto(); else { setPR(dpr()); drawFast(); } return canvas.toDataURL('image/jpeg', .9); },
     /** For tests and the tablet test. */
     whenBaked,
-    info: () => ({ baked, bake: bakeStats, sky, photo: photoState, photoErr, samples: photo ? photo.samples : 0, tiles: photo ? photo.tiles : 0, pr, calls: drawn.calls, tris: drawn.tris, meshes: main.children.length + over.children.length, look, opts, workers: cores() }),
-    /** Tablet test: ms a frame of the fast view (each frame waits for the graphics chip to finish). */
-    timeFast(n = 20) {
-      const px = new Uint8Array(4); resize();
+    info: () => ({ baked, bake: bakeStats, sky, photo: photoState, photoErr, samples: photo ? photo.samples : 0, tiles: photo ? photo.tiles : 0, pr, mv, full: dpr(), calls: drawn.calls, tris: drawn.tris, meshes: main.children.length + over.children.length, look, opts, workers: cores() }),
+    /** Tablet test: ms a frame of the fast view at `ratio` x the full sharpness (each frame waits for the graphics chip to finish). */
+    timeFast(n = 20, ratio = 1) {
+      const px = new Uint8Array(4); setPR(Math.max(.5, dpr() * ratio)); resize();
       for (let i = 0; i < 3; i++) { drawFast(); finish(px); }
       const t0 = performance.now(); for (let i = 0; i < n; i++) { drawFast(); finish(px); }
-      const sz = renderer.getDrawingBufferSize(new THREE.Vector2());
-      return { ms: Math.round((performance.now() - t0) / n * 10) / 10, calls: drawn.calls, tris: drawn.tris, px: sz.x + 'x' + sz.y };
+      const sz = renderer.getDrawingBufferSize(new THREE.Vector2()), out = { ms: Math.round((performance.now() - t0) / n * 10) / 10, calls: drawn.calls, tris: drawn.tris, px: sz.x + 'x' + sz.y, ratio: Math.round(pr * 100) / 100 };
+      setPR(dpr()); return out;
     },
-    /** Tablet test: photo mode for `ms` milliseconds; passes a second it managed. */
+    /** Tablet test: the ratio the moving view settles at when it aims for 16 ms, found the way the live view finds it. */
+    timeMoving(n = 12) {
+      let k = .5, best = null;
+      for (let i = 0; i < 5; i++) { const r = this.timeFast(n, k); best = r; if (r.ms > 17 && k > MV_MIN) k = Math.max(MV_MIN, k - .1); else if (r.ms < 12 && k < 1) k = Math.min(1, k + .1); else break; }
+      return best;
+    },
+    /** Tablet test: photo mode: time to the first picture (cold, then after a move) and full-size passes a second. */
     async timePhoto(ms = 8000) {
-      const { createPhoto } = await import('./rphoto.js');
-      const t0 = performance.now(); photo = photo || await createPhoto(renderer, { kind: 'close', scale: Math.min(1, 1 / renderer.getPixelRatio()) });
-      tracePrep(); const prepMs = Math.round(performance.now() - t0), px = new Uint8Array(4);
-      photo.step(); finish(px); const firstMs = Math.round(performance.now() - t0) - prepMs; // includes building the shader
-      const t1 = performance.now(); let n = 0;
-      while (performance.now() - t1 < ms) { photo.step(); finish(px); n++; if (n % 4 === 0) await new Promise(r => setTimeout(r, 0)); }
-      const s = (performance.now() - t1) / 1000, sz = renderer.getDrawingBufferSize(new THREE.Vector2()), sc = Math.min(1, 1 / renderer.getPixelRatio());
+      const { createPhoto, timePhoto } = await import('./rphoto.js');
+      const t0 = performance.now(); photo = photo || await createPhoto(renderer, { kind: 'close', scale: Math.min(1, 1 / dpr()) });
+      const loadMs = Math.round(performance.now() - t0), px = new Uint8Array(4), sz = renderer.getDrawingBufferSize(new THREE.Vector2()), sc = Math.min(1, 1 / dpr());
+      const r = await timePhoto(photo, tracePrep, () => finish(px), ms);
       photo.draw();
-      return { prepMs, firstMs, passes: Math.round(photo.samples * 100) / 100, perS: Math.round(photo.samples / s * 100) / 100, stepMs: Math.round(s * 1000 / Math.max(1, n)), tiles: photo.tiles, px: Math.floor(sz.x * sc) + 'x' + Math.floor(sz.y * sc) };
+      return { loadMs, ...r, px: Math.floor(sz.x * sc) + 'x' + Math.floor(sz.y * sc) };
     },
     dispose() {
       alive = false; clearInterval(sunTimer); ro.disconnect();

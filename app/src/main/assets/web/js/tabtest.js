@@ -82,6 +82,8 @@ async function closeupBench(say) {
     out.bake = b; out.cores = view.info().workers;
     await new Promise(r => setTimeout(r, 300));
     say('the fast view'); out.fast = view.timeFast(20);
+    // fg-49: the same view at half sharpness, and at the sharpness the moving view settles on when it aims for 16 ms
+    out.fastHalf = view.timeFast(20, .5); out.moving = view.timeMoving(12);
     say('photo mode');
     try { out.photo = await within(view.timePhoto(8000), 5 * 60000, 'Photo mode'); } catch (e) { out.photo = { err: e.message }; }
   } finally { try { view && view.dispose(); } catch (e) { /* gone */ } host.remove(); }
@@ -185,7 +187,14 @@ export function summary(R) {
   if (cu && cu.bake && cu.bake.full) L.push(`Close-up light: worked out in ${fx(cu.bake.full.ms / 1000)} s on ${cu.bake.full.workers} core${cu.bake.full.workers === 1 ? '' : 's'} (${fx(cu.bake.full.rays / 1e6)} million rays)${cu.bake.quick ? `, first look after ${fx(cu.bake.quick.ms / 1000)} s` : ''}`);
   else if (cu && (cu.err || (cu.bake && cu.bake.err))) L.push('Close-up light: ' + (cu.err || cu.bake.err));
   if (cu && cu.fast) L.push(`Close-up fast view: ${fx(cu.fast.ms)} ms a frame (${Math.round(1000 / Math.max(.1, cu.fast.ms))} a second) at ${cu.fast.px}, ${cu.fast.calls} draw calls`);
+  if (cu && cu.moving) L.push(`Close-up while moving: ${fx(cu.moving.ms)} ms a frame at ${cu.moving.px}${cu.fast ? ` (was ${fx(cu.fast.ms)} ms at full sharpness; full sharpness comes back when it rests)` : ''}`);
   const lm = R.limits, pb = lm && lm.photoBuilding;
+  if (lm && Array.isArray(lm.showcase) && lm.showcase.length === 4) {
+    const [a, b, c, d] = lm.showcase;
+    L.push(`Showcase high, surface shader: full ${fx(a.ms)} ms, cheap ${fx(b.ms)} ms at ${a.px}; while moving (${d.px}) full ${fx(c.ms)} ms, cheap ${fx(d.ms)} ms${a.amb ? '' : ' (sky fill read-back not available: plain fill used)'}`);
+  }
+  const first = p => p && p.firstMs != null ? `${fx(p.firstMs / 1000)} s the first time, ${fx(p.againMs / 1000)} s after a move, full size after ${fx(p.fullMs / 1000)} s` : '';
+  if ((cu && cu.photo && cu.photo.firstMs != null) || (pb && pb.firstMs != null)) L.push('Photo mode, time to a picture: close-up ' + (first(cu && cu.photo) || 'not run') + '; whole building ' + (first(pb) || 'not run'));
   if ((cu && cu.photo) || pb) L.push('Photo mode: close-up ' + (cu && cu.photo ? (cu.photo.err ? cu.photo.err : `${cu.photo.perS} passes a second at ${cu.photo.px}`) : 'not run') + '; whole building ' + (pb ? (pb.err ? pb.err : `${pb.perS} passes a second at ${pb.px}`) : 'not run'));
   if (lm && lm.facadeBake && !lm.facadeBake.err) L.push(`Building light: ${lm.facadeBake.kinds} kinds of facade tile worked out in ${fx(lm.facadeBake.ms / 1000)} s on ${lm.facadeBake.workers} core${lm.facadeBake.workers === 1 ? '' : 's'}`);
   if (lm && Array.isArray(lm.post) && lm.post.length) {

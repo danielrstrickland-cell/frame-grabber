@@ -112,6 +112,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     const old = envRT;
     envRT = pmrem.fromScene(envScene, 0, 1, 3000);
     scene.environment = envRT.texture;
+    setAmb();
     if (old) old.dispose();
   }
   const w1 = wrapNoise(6, 11), w2 = wrapNoise(13, 5), w3 = wrapNoise(29, 3), w4 = wrapNoise(61, 17);
@@ -650,16 +651,73 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   // open sky's light arrives (rgb, stored as 1 - ratio) and how much of the sun (a). A mesh without the attribute reads 0,0,0,1 =
   // unshaded, so nothing else that shares these materials changes. Costs one extra value per corner on the graphics chip.
   const facade = { recs: new Map(), sunKey: '', busy: false, ms: 0, gen: 0, on: false };
+  // fg-49: the tablet test showed Showcase is held back by the work per pixel, not by triangles or shadows. In Showcase every
+  // plain surface (stucco, slabs, rails, ground, roofs) now skips the costly parts of the standard shader: the sky's fill light
+  // comes from six colours worked out once from the sky (`amb`, one per axis) instead of blurred-sky texture lookups per pixel, and
+  // there is no mirror term. Glass, water and window frames (`reflective`) keep the full shader and their reflections.
+  let cheapOn = true;
+  const amb = { value: Array.from({ length: 6 }, () => new THREE.Color(.5, .55, .6)) };
+  const reflective = m => (m.userData.keepEnv && m !== plyMat) || m === glassMat || m === litMat;
   function facadeLit(mat) {
-    if (mat.userData.fb) return; mat.userData.fb = 1;
+    if (mat.userData.fb || !mat.isMeshStandardMaterial) return; mat.userData.fb = 1;
     mat.onBeforeCompile = sh => {
+      if (style !== 'showcase') return;
+      const cheap = cheapOn && !reflective(mat);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 fbake;\nvarying vec4 vFb;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFb = fbake;');
       const begin = THREE.ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight ); directLight.color *= vFb.a;') + '\nirradiance *= ( 1.0 - vFb.rgb );';
-      const maps = THREE.ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', 'iblIrradiance += getIBLIrradiance( geometryNormal ) * ( 1.0 - vFb.rgb );');
-      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vFb;').replace('#include <lights_fragment_begin>', begin).replace('#include <lights_fragment_maps>', maps);
+      const maps = cheap
+        ? '\n{ vec3 wn = inverseTransformDirection( geometryNormal, viewMatrix ); vec3 n2 = wn * wn;\n irradiance += ( n2.x * ( wn.x > 0.0 ? fgAmb[ 0 ] : fgAmb[ 1 ] ) + n2.y * ( wn.y > 0.0 ? fgAmb[ 2 ] : fgAmb[ 3 ] ) + n2.z * ( wn.z > 0.0 ? fgAmb[ 4 ] : fgAmb[ 5 ] ) ) * ( 1.0 - vFb.rgb ); }\n'
+        : THREE.ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', 'iblIrradiance += getIBLIrradiance( geometryNormal ) * ( 1.0 - vFb.rgb );');
+      let fs = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vFb;' + (cheap ? '\nuniform vec3 fgAmb[ 6 ];' : '')).replace('#include <lights_fragment_begin>', begin).replace('#include <lights_fragment_maps>', maps);
+      if (cheap) {
+        sh.uniforms.fgAmb = amb;
+        // sun and lamps: plain matte light, no highlight maths; and nothing mirrored from the sky
+        fs = fs.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>
+void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in PhysicalMaterial material, inout ReflectedLight reflectedLight ) {
+	reflectedLight.directDiffuse += saturate( dot( geometryNormal, directLight.direction ) ) * directLight.color * BRDF_Lambert( material.diffuseColor );
+}
+#undef RE_Direct
+#define RE_Direct RE_Direct_Matte
+#undef RE_IndirectSpecular
+`);
+      }
+      sh.fragmentShader = fs;
     };
-    mat.customProgramCacheKey = () => 'fb1';
+    mat.customProgramCacheKey = () => style !== 'showcase' ? '' : 'fb2' + (cheapOn && !reflective(mat) ? 'c' : 'f');
     mat.needsUpdate = true;
+  }
+  /** Every standard material in the scene gets the Showcase patch (it does nothing in the other looks). */
+  const litAll = () => { if (style === 'showcase') scene.traverse(o => { if (o.material) [].concat(o.material).forEach(facadeLit); }); };
+  /** The sky's fill light along the six axes, read once from the sky itself whenever the sun has moved. */
+  const ambCam = new THREE.PerspectiveCamera(90, 1, 1, 3000); let ambRT = null;
+  function setAmb() {
+    const N = 32, px = new Float32Array(N * N * 4);
+    try {
+      ambRT = ambRT || new THREE.WebGLRenderTarget(N, N, { type: THREE.FloatType, depthBuffer: false });
+      const axes = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], E = axes.map(() => [0, 0, 0]);
+      const fwd = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3(), w = new THREE.Vector3(), keep = renderer.getRenderTarget();
+      axes.forEach(a => {
+        ambCam.position.set(0, 0, 0); ambCam.up.set(0, Math.abs(a[1]) ? 0 : 1, Math.abs(a[1]) ? 1 : 0); ambCam.lookAt(a[0], a[1], a[2]); ambCam.updateMatrixWorld();
+        renderer.setRenderTarget(ambRT); renderer.render(envScene, ambCam); renderer.readRenderTargetPixels(ambRT, 0, 0, N, N, px);
+        ambCam.matrixWorld.extractBasis(right, up, fwd); fwd.negate();
+        for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+          const u = (x + .5) / N * 2 - 1, v = (y + .5) / N * 2 - 1, d = 4 / (N * N) / Math.pow(1 + u * u + v * v, 1.5), i = (y * N + x) * 4;
+          w.copy(fwd).addScaledVector(right, u).addScaledVector(up, v).normalize();
+          const r = Math.min(px[i], 60), g = Math.min(px[i + 1], 60), b = Math.min(px[i + 2], 60);
+          if (!(r >= 0 && g >= 0 && b >= 0)) continue;
+          axes.forEach((ax, k) => { const c = w.x * ax[0] + w.y * ax[1] + w.z * ax[2]; if (c > 0) { E[k][0] += r * c * d; E[k][1] += g * c * d; E[k][2] += b * c * d; } });
+        }
+      });
+      renderer.setRenderTarget(keep);
+      if (E[2][0] + E[2][1] + E[2][2] < .01) throw new Error('empty read-back');
+      E.forEach((e, k) => amb.value[k].setRGB(e[0] * .8, e[1] * .8, e[2] * .8)); // .8 = what the full shader takes of the sky (envDim)
+      amb.ok = true;
+    } catch (e) {
+      // the chip won't hand the picture back: fall back on a plain sky-above, ground-below fill
+      renderer.setRenderTarget(null);
+      const top = new THREE.Color(1.5, 1.75, 2.1), side = new THREE.Color(1.0, 1.1, 1.25), bot = new THREE.Color(.35, .38, .34);
+      [side, side, top, bot, side, side].forEach((c, k) => amb.value[k].copy(c)); amb.ok = false;
+    }
   }
   const _c = new THREE.Vector3();
   function facadeRec(t) {
@@ -748,7 +806,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     // the painted-in shading under the slabs stood in for this: put it away while the real thing is on
     shadeMat.visible = sideShade.visible = !facade.on;
     if (glints) { const a = glints.geometry.attributes.vis; glintRef.forEach(([r, si], i) => { a.array[i] = r.out && si < r.baked ? r.out[si * 4 + 3] : 1; }); a.needsUpdate = true; }
-    ptStale = true; poke();
+    poke(); // raster only: the tracer works its own light out, so a traced picture in progress is left alone
   }
   function facadeSun() { if (facadeSunKey() !== facade.sunKey) facadeAsk(); }
 
@@ -917,9 +975,10 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     roofStuff.visible = cutFloor >= FLOORS;
     clip.constant = cutFloor >= FLOORS ? 1000 : cutFloor * FLOOR_H - .05;
     batchTiles();
-    ptStale = true;
+    ptStale = true; // soft: a picture being traced keeps going until you move (see photoStep)
     buildRigs();
     setDetail(style === 'showcase' ? trims : [], style === 'showcase' ? blades : []);
+    litAll();
   }
 
   // ---------- swing stages ----------
@@ -1080,12 +1139,14 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       waterUni.deep.value.set(night ? 0x0b2238 : 0x1f6f99); waterUni.shallow.value.set(night ? 0x1d3d5a : 0x3fa3c4);
     }
   }
-  setInterval(() => { if (on('sun') && S.settings.model.sunLive && style !== 'night' && !goldMode()) { updateSun(); facadeSun(); } }, 60000);
+  setInterval(() => { if (bPhoto === 'on') return; /* a traced picture keeps its sun; checked again next minute */ if (on('sun') && S.settings.model.sunLive && style !== 'night' && !goldMode()) { updateSun(); facadeSun(); } }, 60000);
 
   // ---------- picking ----------
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
   let downAt = null;
-  renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY, performance.now()]; poke(); });
+  renderer.domElement.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY, performance.now()]; poke(); pointerHeld = true; lastCam = performance.now(); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(k => renderer.domElement.addEventListener(k, () => { pointerHeld = false; }));
+  renderer.domElement.addEventListener('wheel', () => { lastCam = performance.now(); }, { passive: true });
   renderer.domElement.addEventListener('pointerup', e => {
     if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 8 || performance.now() - downAt[2] > 600) return;
     const r = renderer.domElement.getBoundingClientRect();
@@ -1123,17 +1184,46 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
     camera.aspect = w / h; camera.updateProjectionMatrix();
     glintMat.uniforms.scale.value = renderer.getPixelRatio();
-    if (photo) photo.setScale(Math.min(1, 1 / renderer.getPixelRatio()));
   }
   const ro = new ResizeObserver(resize); ro.observe(host);
 
   // ---------- fg-48: photo mode for the whole building (Settings > Building model; off unless switched on; Showcase look) ----------
   const note = document.createElement('div'); note.className = 'uv-note'; host.appendChild(note);
   const say = t => { if (note.textContent !== t) note.textContent = t; };
+  // ptStale = the traced scene is out of date. staleHard = start the picture again now (you changed the view, the look, the sun);
+  // otherwise (a save or sync rebuilding the model in the background) the picture keeps going and is rebuilt when you next move.
+  // fg-49: Daniel saw the building picture start over at ~170 passes; background rebuilds and the live sun did that.
+  let staleHard = false, staleWhy = '';
+  const hard = why => { ptStale = staleHard = true; staleWhy = why; };
   let photo = null, bPhoto = 'off', ptStale = true, photoErr = '', photoEnv = null, photoEnvKey = '';
-  const SHOW = 6;
-  function photoWanted() { return !!(S.settings.model || {}).photoBld && style === 'showcase' && !setupMode && !stageMode && !photoErr && !glLost; }
-  const photoOff = why => { photoErr = why; bPhoto = 'off'; say(''); import('./state.js').then(m => m.logEvent('model', 'building photo mode stopped: ' + why)); };
+  const photoScale = () => Math.min(1, 1 / (window.devicePixelRatio || 1)); // traced at one picture point per screen point; the picture itself is at full sharpness by then
+  const plog = t => import('./state.js').then(m => m.logEvent('model', 'building photo mode: ' + t));
+  const photoAsked = () => !!(S.settings.model || {}).photoBld;
+  /** Why photo mode can't run right now ('' = it can). Shown on screen and written to the troubleshooting log, once per reason. */
+  function photoBlock() {
+    if (!photoAsked()) return '';
+    if (photoErr) return 'stopped: ' + photoErr;
+    if (glLost) return 'waiting for the graphics chip';
+    if (style !== 'showcase') return 'style';
+    if (setupMode) return 'not while setting stacks';
+    if (stageMode) return 'not while placing stages';
+    return '';
+  }
+  function photoWanted() { return photoAsked() && !photoBlock(); }
+  let blockSaid = '';
+  note.addEventListener('click', () => { // "Photo mode needs the Showcase look: tap to switch"
+    if (photoBlock() !== 'style') return;
+    S.settings.model.style = 'showcase'; import('./state.js').then(m => m.save());
+    style = 'showcase'; applyStyle(); poke(); onQuality && onQuality(QUALITY[level]); plog('switched to the Showcase look from the note');
+  });
+  function photoNote() {
+    const b = photoBlock();
+    note.style.pointerEvents = b === 'style' ? 'auto' : ''; note.style.cursor = b === 'style' ? 'pointer' : '';
+    if (b !== blockSaid) { blockSaid = b; if (b) plog(b === 'style' ? 'switched on, but the look is ' + style + ' (it runs in Showcase)' : b); }
+    if (b) say(b === 'style' ? 'Photo mode needs the Showcase look · tap to switch' : 'Photo mode: ' + b);
+    return b;
+  }
+  const photoOff = why => { photoErr = why; bPhoto = 'off'; photoNote(); };
   /** An instanced mesh as one plain mesh (the path tracer doesn't know instances). */
   function expand(im) {
     const g = im.geometry.index ? im.geometry.toNonIndexed() : im.geometry, P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv, n = P.count, c = im.count;
@@ -1187,24 +1277,29 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       temps.forEach(t => { scene.remove(t); t.geometry.dispose(); });
       hidden.forEach(o => { o.visible = true; });
     }
-    ptStale = false;
+    ptStale = staleHard = false; staleWhy = '';
   }
+  let photoT0 = 0, photoOnAt = 0, photoWarned = false;
   async function photoStart() {
-    bPhoto = 'loading'; say('Photo mode: getting ready…');
+    bPhoto = 'loading'; say('Photo mode: getting ready…'); photoT0 = performance.now();
     try {
-      if (!photo) { const { createPhoto } = await import('./rphoto.js'); photo = await createPhoto(renderer, { kind: 'building', scale: Math.min(1, 1 / renderer.getPixelRatio()), textureSize: 512, bounces: 4 }); }
+      if (!photo) { const { createPhoto } = await import('./rphoto.js'); photo = await createPhoto(renderer, { kind: 'building', scale: photoScale(), textureSize: 512, bounces: 4 }); }
       const d = fSun(), l = Math.hypot(d.x, Math.max(.08, d.y), d.z), a = sunAngles(d.x / l, Math.max(.08, d.y) / l, d.z / l, 2), key = a.elev + '_' + a.azim;
       if (key !== photoEnvKey) {
         const { skyPicture } = await import('./rbaker.js');
-        const pic = await skyPicture(a);
+        let pic = null;
+        // a close-up closing can take the workers away mid-way: ask again rather than give up
+        for (let i = 0; i < 3 && !pic; i++) { try { pic = await skyPicture(a); } catch (e) { if (String(e.message) !== 'stopped' || i === 2) throw e; } }
         if (photoEnv) photoEnv.dispose();
         photoEnv = withSun(makeSky(a), pic.data, pic.w, pic.h); photoEnvKey = key; ptStale = true;
       }
       bPhoto = 'ready';
-    } catch (e) { photoOff(e.message); }
+      plog('ready after ' + Math.round(performance.now() - photoT0) + ' ms');
+    } catch (e) { photoOff(e.message || String(e)); }
   }
-  let photoShown = 0;
-  function photoLeave() { if (bPhoto === 'on') { bPhoto = 'ready'; photoShown = 0; say(''); } }
+  let photoShown = false, doneSaid = false;
+  function photoLeave() { if (bPhoto === 'on') { bPhoto = 'ready'; photoShown = false; say(''); } }
+  let lastCam = performance.now(), pointerHeld = false;
   /** Draws what the tracer can't (unit labels, repair numbers) on top of its picture. */
   function drawOver() {
     const keep = [labels, repMarks, pins].filter(g => g.visible && g.children.length); if (!keep.length) return;
@@ -1214,25 +1309,41 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     scene.children.forEach((c, i) => { c.visible = vis[i]; }); scene.background = bg; scene.fog = fog;
   }
   const photoDraw = () => { const ex = renderer.toneMappingExposure; renderer.toneMappingExposure = PHOTO_EXPOSURE; photo.draw(); renderer.toneMappingExposure = ex; drawOver(); };
-  const PHOTO_EXPOSURE = .5;
+  const PHOTO_EXPOSURE = .6;
   /** One frame's worth of photo mode. True = the traced picture is on the screen, don't draw the fast one. */
   function photoStep(now) {
-    if (!photoWanted() || fly || controls.autoRotate || now - lastPoke < 1000) { photoLeave(); if (bPhoto === 'loading' && !photoWanted()) say(''); return false; }
+    if (!photoAsked()) { if (bPhoto === 'on') photoLeave(); if (blockSaid) { blockSaid = ''; say(''); } note.style.pointerEvents = ''; return false; }
+    if (photoNote()) { photoLeave(); return false; }
     try {
+      // fetched and made ready as soon as it is switched on, so the wait after you stop is short
       if (bPhoto === 'off') { photoStart(); return false; }
+      if (bPhoto === 'loading') { if (now - photoT0 > 30000 && !photoWarned) { photoWarned = true; plog('still getting ready after 30 s'); } return false; }
+      // still = the camera itself has not moved for a second (other things redrawing the model don't count)
+      const still = !fly && !controls.autoRotate && !pointerHeld && now - lastCam > 1000;
+      if (!still) { photoLeave(); return false; }
+      if (bPhoto === 'on' && ptStale && staleHard) { plog('started again at ' + Math.floor(photo.samples) + ' passes: ' + staleWhy); photoLeave(); }
       if (bPhoto === 'ready') {
         if (facadeSunKeyPhoto() !== photoEnvKey) { bPhoto = 'off'; return false; }
-        if (ptStale) { say('Photo mode: getting ready…'); tracePrep(); } else photo.moved();
-        bPhoto = 'on'; photoShown = 0;
+        // traced at one picture point per screen point (photoScale) only if the screen is at full sharpness: set it before the size is fixed
+        const dpr = window.devicePixelRatio || 1;
+        if (Math.abs(renderer.getPixelRatio() - dpr) > .01) { renderer.setPixelRatio(dpr); resize(); sharp = sharpFresh = dpr > basePR(); }
+        // the glide after you let go crawls on for a long while at the slow frame rate tracing leaves; end it here so the camera holds still
+        // (one crawl step crossing the "moved" line restarted the picture ~30 s in)
+        if (controls.enableDamping) { controls.enableDamping = false; controls.update(); controls.enableDamping = true; camLast.copy(camera.position); camQ.copy(camera.quaternion); }
+        if (ptStale) { say('Photo mode: getting ready…'); const t = performance.now(); tracePrep(); plog('scene built in ' + Math.round(performance.now() - t) + ' ms'); } else photo.moved();
+        bPhoto = 'on'; photoShown = false; photoOnAt = now; doneSaid = false;
       }
       if (bPhoto !== 'on') return false;
-      if (photo.samples < photo.maxSamples) {
-        const sm = photo.step();
-        if (sm >= SHOW) { photoDraw(); photoShown = sm; say('Photo mode · ' + Math.floor(sm) + ' passes'); }
-        else say('Photo mode: first passes… ' + Math.floor(sm) + ' of ' + SHOW);
+      if (photo.done) { if (!doneSaid) { doneSaid = true; say('Photo mode · finished, ' + photo.maxSamples + ' passes'); plog('finished: ' + photo.maxSamples + ' passes in ' + Math.round((now - photoOnAt) / 1000) + ' s'); } }
+      else {
+        photo.step(); say(photo.label);
+        if (photo.shown) { if (!photoShown) plog('first picture ' + Math.round(now - photoOnAt) + ' ms after the view came to rest'); photoDraw(); photoShown = true; }
+        else if (now - photoOnAt > 90000) throw new Error('no picture after 90 s (the tracing shaders did not finish compiling)');
+        else if (now - photoOnAt > 20000 && !photoWarned) { photoWarned = true; plog('no picture yet after 20 s' + (photo.compiling ? ' (shaders still compiling)' : '')); }
       }
-      return photoShown >= SHOW;
-    } catch (e) { photoOff(e.message); return false; }
+      // while the first picture is on its way the fast view is only redrawn now and then: the chip's time goes to the tracing
+      return photoShown || frames % 8 !== 0;
+    } catch (e) { photoOff(e.message || String(e)); return false; }
   }
   const facadeSunKeyPhoto = () => { const d = fSun(), l = Math.hypot(d.x, Math.max(.08, d.y), d.z), a = sunAngles(d.x / l, Math.max(.08, d.y) / l, d.z / l, 2); return a.elev + '_' + a.azim; };
   let lastPoke = performance.now();
@@ -1247,6 +1358,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
   // sharp when still: the moving view runs at the quality tier's resolution; once the camera rests it is drawn again at the
   // screen's full sharpness (the tablet test: full sharpness costs ~60 ms a frame, fine for a still picture, too slow to move)
   let sharp = false, sharpFresh = false;
+  const MV_MIN = .5; let mv = .7, mvAcc = 0, mvN = 0, mvHold = 0, mvFast = 0;
   const basePR = () => Math.min(window.devicePixelRatio || 1, [1, 1.25, 1.6, 2][level]);
   const clock = new THREE.Clock();
   function loop() {
@@ -1256,11 +1368,19 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     const now = performance.now(), dt = now - lastT; lastT = now;
     const idle = now - lastPoke > 4000;
     // idle and nothing moving: a few frames a second is plenty
-    if (idle && level < 2 && frames % 6 && bPhoto !== 'on') { frames++; return; }
+    if (idle && level < 2 && frames % 6 && !photoAsked()) { frames++; return; }
     const still = now - lastPoke > 700 && !fly && !controls.autoRotate;
-    if (still && !sharp && basePR() < (window.devicePixelRatio || 1)) { sharp = sharpFresh = true; renderer.setPixelRatio(window.devicePixelRatio || 1); resize(); }
-    else if (!still && sharp) { sharp = false; renderer.setPixelRatio(basePR()); resize(); }
-    if (sharp && !sharpFresh && frames % 12 && bPhoto !== 'on') { frames++; return; } // the still picture only needs the water to move now and then
+    // a traced picture in progress: the size stays put (the tracer starts over on any change of size, and a save or sync in the
+    // background pokes the view without the camera moving). photoStep lets go as soon as the camera itself moves.
+    const tracing = bPhoto === 'on';
+    if (!tracing && still && !sharp && basePR() < (window.devicePixelRatio || 1)) { sharp = sharpFresh = true; renderer.setPixelRatio(window.devicePixelRatio || 1); resize(); }
+    else if (!tracing && !still && sharp) { sharp = false; }
+    // fg-49: fewer pixels while the picture moves (mv adapts toward 16 ms a frame), the tier's full sharpness as soon as it rests
+    if (!sharp && !tracing) {
+      const want = Math.max(Math.min(.8, basePR()), basePR() * (still ? 1 : mv));
+      if (Math.abs(want - renderer.getPixelRatio()) > .04) { renderer.setPixelRatio(want); resize(); mvAcc = mvN = 0; }
+    }
+    if (sharp && !sharpFresh && frames % 12 && !photoAsked()) { frames++; return; } // the still picture only needs the water to move now and then
     if (fly) {
       const k = Math.min(1, (now - fly.t0) / fly.ms), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
       controls.target.lerpVectors(fly.fromT, fly.toT, e); camera.position.lerpVectors(fly.fromP, fly.toP, e);
@@ -1275,20 +1395,31 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       if (controls.autoRotate) poke();
     }
     controls.update();
-    if (camera.position.distanceToSquared(camLast) > 4e-4 || 1 - Math.abs(camera.quaternion.dot(camQ)) > 1e-7) { // the glide's last crawl counts as still
-      camLast.copy(camera.position); camQ.copy(camera.quaternion); poke();
+    const tr = bPhoto === 'on'; // while a picture is traced only a real move counts (over ~1 in or a hair of a turn)
+    if (camera.position.distanceToSquared(camLast) > (tr ? 6e-3 : 4e-4) || 1 - Math.abs(camera.quaternion.dot(camQ)) > (tr ? 1e-6 : 1e-7)) { // the glide's last crawl counts as still
+      camLast.copy(camera.position); camQ.copy(camera.quaternion); poke(); lastCam = now;
     }
     if (repBadges.length) sizeBadges();
     if (photoStep(now)) { frames++; return; } // photo mode has the picture
     renderer.render(scene, camera);
     frames++; sharpFresh = false;
+    if (!still && dt < 250) {
+      mvAcc += dt;
+      if (++mvN >= 18) {
+        const avg = mvAcc / mvN; mvAcc = mvN = 0;
+        if (avg > 19 && mv > MV_MIN) { mv = Math.max(MV_MIN, mv - (avg > 30 ? .2 : .1)); mvHold = now + 4000; mvFast = 0; }
+        else if (avg < 13.5 && mv < 1 && now > mvHold) { if (++mvFast >= 3) { mv = Math.min(1, mv + .1); mvFast = 0; } }
+        else mvFast = 0;
+      }
+    }
     if (autoQ && !idle && !sharp) {
       tAcc += dt;
       if (frames % 60 === 0) {
         const avg = tAcc / 60; tAcc = 0;
         if (avg > 42) { slowRun++; fastRun = 0; } else if (avg < 20) { fastRun++; slowRun = 0; } else { slowRun = fastRun = 0; }
-        if (slowRun >= 2 && level > 0) { level--; slowRun = 0; applyQuality(); onQuality && onQuality(QUALITY[level]); }
-        if (fastRun >= 6 && level < 3) { level++; fastRun = 0; applyQuality(); onQuality && onQuality(QUALITY[level]); }
+        // the moving resolution takes up the slack first: the tier only drops when that is at its floor, and only rises when it is back at full
+        if (slowRun >= 2 && level > 0 && mv <= MV_MIN + .01) { level--; slowRun = 0; applyQuality(); onQuality && onQuality(QUALITY[level]); }
+        if (fastRun >= 6 && level < 3 && mv >= .99) { level++; fastRun = 0; applyQuality(); onQuality && onQuality(QUALITY[level]); }
       }
     }
   }
@@ -1303,21 +1434,21 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
 
   return {
     refresh() { rebuild(); buildWind(); poke(); },
-    select(u) { selected = u; rebuild(); poke(); },
-    setup(onOff) { setupMode = onOff; rebuild(); poke(); },
-    stageMode(onOff) { stageMode = onOff; rebuild(); poke(); },
+    select(u) { selected = u; rebuild(); hard('unit picked'); poke(); },
+    setup(onOff) { setupMode = onOff; rebuild(); hard('setup mode'); poke(); },
+    stageMode(onOff) { stageMode = onOff; rebuild(); hard('stage mode'); poke(); },
     focusDrop(drop) { const w = dropWall(drop); if (!w) return; flyTo(new THREE.Vector3(w.ax + w.ux * w.len / 2, 30, w.az + w.uz * w.len / 2), new THREE.Vector3(w.ax + w.ux * w.len / 2 + w.nx * 160, 90, w.az + w.uz * w.len / 2 + w.nz * 160)); },
     flyToUnit,
-    setView(m) { viewMode = m; rebuild(); poke(); },
+    setView(m) { viewMode = m; rebuild(); hard('view changed'); poke(); },
     setStyle(s) { style = s; applyStyle(); poke(); },
     setQuality(qq) { autoQ = qq === 'auto'; if (!autoQ) level = Math.max(0, QUALITY.indexOf(qq)); applyQuality(); poke(); return QUALITY[level]; },
     quality: () => QUALITY[level],
     onQuality(fn) { onQuality = fn; },
-    setCutaway(n) { cutFloor = n; rebuild(); poke(); },
-    setReplay(ms) { replayAt = ms; rebuild(); poke(); },
-    setStageFilter(i) { repStage = i; rebuild(); poke(); },
+    setCutaway(n) { cutFloor = n; rebuild(); hard('cutaway'); poke(); },
+    setReplay(ms) { replayAt = ms; rebuild(); hard('replay'); poke(); },
+    setStageFilter(i) { repStage = i; rebuild(); hard('stage filter'); poke(); },
     setWind(w) { wind = w; buildWind(); poke(); },
-    sunNow() { updateSun(); facadeSun(); ptStale = true; poke(); },
+    sunNow() { updateSun(); facadeSun(); if (bPhoto === 'on' && facadeSunKeyPhoto() !== photoEnvKey) hard('sun changed'); poke(); },
     /**
      * Tablet test: how long one frame of the model takes with each look and quality, from far and from close. After each
      * frame one pixel is read back, so the time includes the graphics chip finishing its work. Puts everything back after.
@@ -1367,9 +1498,9 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       return out;
     },
     /** The settings changed (photo mode switch, sun). */
-    settingsChanged() { updateSun(); facadeSun(); if (style === 'showcase') controls.autoRotate = !photoWanted() && !selected; ptStale = true; lastPoke = performance.now() - 300; },
+    settingsChanged() { photoErr = ''; photoWarned = false; updateSun(); facadeSun(); if (style === 'showcase') controls.autoRotate = !photoWanted() && !selected; hard('settings changed'); lastPoke = performance.now() - 300; if (!photoAsked()) { photoLeave(); blockSaid = ''; say(''); } else plog('switched on (look: ' + style + ')'); },
     /** For tests: the baked facade light and photo mode. */
-    realismInfo: () => ({ facade: { on: facade.on, ms: facade.ms, kinds: facade.recs.size, corners: [...facade.recs.values()].reduce((a, r) => a + r.samples.length / 6, 0), sunKey: facade.sunKey, err: facade.err || '' }, glints: glintAt.length, photo: bPhoto, photoErr, samples: photo ? photo.samples : 0, tiles: photo ? photo.tiles : 0 }),
+    realismInfo: () => ({ facade: { on: facade.on, ms: facade.ms, kinds: facade.recs.size, corners: [...facade.recs.values()].reduce((a, r) => a + r.samples.length / 6, 0), sunKey: facade.sunKey, err: facade.err || '' }, glints: glintAt.length, photo: bPhoto, photoErr, samples: photo ? photo.samples : 0, tiles: photo ? photo.tiles : 0, shown: photoShown, block: photoBlock(), note: note.textContent, phase: photo ? photo.phase : '' }),
     /**
      * Tablet test, fg-48: the numbers behind the realism choices. Measures only; puts everything back.
      * facade bake time; a full-screen bloom at full / half / quarter size and an ambient-occlusion pass (each against drawing straight
@@ -1387,6 +1518,15 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       try {
         style = 'showcase'; level = 2; applyStyle();
         camera.position.set(-128, 34, -52); controls.target.set(-60, 30, -34); controls.update(); await pause();
+        // 0. fg-49: the Showcase surface shader, full against cheap, at the tier's sharpness and at the moving one
+        step && step('surface shader');
+        {
+          const frame = () => { renderer.setRenderTarget(null); renderer.render(scene, camera); }, sz = new THREE.Vector2();
+          const row = (what, cheap, k) => { cheapOn = cheap; applyQuality(); renderer.setPixelRatio(Math.max(.5, basePR() * k)); resize(); const ms = time(frame); renderer.getDrawingBufferSize(sz); return { what, ms, px: sz.x + 'x' + sz.y }; };
+          out.showcase = [row('full shader, tier sharpness', false, 1), row('cheap shader, tier sharpness', true, 1), row('full shader, moving sharpness', false, .6), row('cheap shader, moving sharpness', true, .6)];
+          out.showcase.forEach(r => { r.amb = !!amb.ok; });
+          cheapOn = true; applyQuality();
+        }
         // 1. the facade light
         step && step('facade light');
         { const t = new Date(); t.setHours(15, 0, 0, 0); facadeTestSun = sunDir(t); }
@@ -1449,15 +1589,12 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
         try {
           const t0 = performance.now(); bPhoto = 'off'; photoErr = ''; photoEnvKey = '';
           const { createPhoto } = await import('./rphoto.js');
-          photo = photo || await createPhoto(renderer, { kind: 'building', scale: Math.min(1, 1 / renderer.getPixelRatio()), textureSize: 512, bounces: 4 });
+          photo = photo || await createPhoto(renderer, { kind: 'building', scale: photoScale(), textureSize: 512, bounces: 4 });
           const d = fSun(), a = sunAngles(d.x, d.y, d.z, 2), { skyPicture } = await import('./rbaker.js'), pic = await skyPicture(a);
           if (photoEnv) photoEnv.dispose(); photoEnv = withSun(makeSky(a), pic.data, pic.w, pic.h); photoEnvKey = '';
-          const t1 = performance.now(); tracePrep(); const prepMs = Math.round(performance.now() - t1);
-          const t2 = performance.now(); photo.step(); fin(); const firstMs = Math.round(performance.now() - t2);
-          const t3 = performance.now(); let n = 0;
-          while (performance.now() - t3 < 8000) { photo.step(); fin(); n++; if (n % 4 === 0) await new Promise(r => setTimeout(r, 0)); }
-          const sec = (performance.now() - t3) / 1000, k = Math.min(1, 1 / renderer.getPixelRatio());
-          out.photoBuilding = { loadMs: Math.round(t1 - t0), prepMs, firstMs, passes: Math.round(photo.samples * 100) / 100, perS: Math.round(photo.samples / sec * 100) / 100, stepMs: Math.round(sec * 1000 / Math.max(1, n)), tiles: photo.tiles, px: Math.floor(size.x * k) + 'x' + Math.floor(size.y * k) };
+          const t1 = performance.now(), { timePhoto } = await import('./rphoto.js');
+          const r = await timePhoto(photo, tracePrep, fin, 8000), k = photoScale();
+          out.photoBuilding = { loadMs: Math.round(t1 - t0), ...r, px: Math.floor(size.x * k) + 'x' + Math.floor(size.y * k) };
         } catch (e) { out.photoBuilding = { err: e.message }; }
         ptStale = true; bPhoto = 'off';
       } catch (e) { out.err = e.message; } finally {
@@ -1471,7 +1608,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       return out;
     },
     /** For tests: why the picture is or isn't in its sharp still mode. */
-    stillInfo() { return { cam: camera.position.toArray().map(v => +v.toFixed(2)), target: controls.target.toArray().map(v => +v.toFixed(2)), sharp, sinceMove: Math.round(performance.now() - lastPoke), turning: controls.autoRotate, flying: !!fly, pr: renderer.getPixelRatio() }; },
+    stillInfo() { return { cam: camera.position.toArray().map(v => +v.toFixed(2)), target: controls.target.toArray().map(v => +v.toFixed(2)), sharp, sinceMove: Math.round(performance.now() - lastPoke), turning: controls.autoRotate, flying: !!fly, pr: renderer.getPixelRatio(), mv, cheap: cheapOn, amb: amb.ok }; },
     /** For tests: how many visible meshes each top-level group holds (draw-call budget). */
     census() {
       const out = {};

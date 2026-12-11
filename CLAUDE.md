@@ -227,6 +227,36 @@ Read this first and open only the files the task touches.
   - Tablet test: `closeupBench()` in tabtest.js -> `R.closeup` { bake { quick, full }, fast, photo }; `bld.benchLimits()` -> `R.limits`
     { facadeBake, post [straight, off-screen, bloom full/half/quarter, ambient occlusion], trisSweep, callsSweep, photoBuilding }.
     Measures only. `summary(R)` prints them.
+- fg-49 speed, from the fg-48 tablet test (the limit is pixels and per-pixel shading, not triangles or shadows: close-up 49.5 ms at
+  2560x1402 with 20 draw calls; showcase high 54 ms, 36 ms at pixel ratio 1, no change with shadows off; bloom +27-32 ms at any size):
+  - Moving against still resolution. Close-up (`unitview.js` loop): `mv` (starts .5, floor `MV_MIN` .4) x the full ratio while the camera
+    moves or settles (220 ms), adapting toward 16 ms from the frame times (down fast, up after 3 good windows and a 4 s hold); full ratio
+    at rest, before photo mode's 1 s; `setPR()`; `snapshot()` forces full. Building (`building.js` loop): the same `mv` (starts .7, floor .5)
+    on top of the tier's `basePR()` in every look; the auto quality tier only drops once `mv` is at its floor and only rises once it is back at 1.
+  - Showcase cheap surface shader: `facadeLit(mat)` is now the Showcase patch for every MeshStandardMaterial (`litAll()` after `rebuild()`;
+    it returns early in other looks, cache key ''). Plain surfaces: sky fill from six colours `amb` (uniform `fgAmb[6]`, an ambient cube
+    read back from the sky scene by `setAmb()` in `setSky`, with a plain fallback if the read-back fails: `amb.ok`), matte direct light
+    (`RE_Direct_Matte`), no `RE_IndirectSpecular`. `reflective(m)` (glass, water, window frames: `userData.keepEnv` except plywood,
+    `glassMat`, `litMat`) keep the full shader. `cheapOn` switches it for the test. Looks the same within a few 8-bit levels.
+  - Photo mode in two stages (`rphoto.js`): quick picture at half size (`LOW_SHOW` 5 passes to show, `LOW_END` 14), held in a render
+    target (`hold()`) while the full-size picture gathers `FULL_SHOW` 4 passes, then full size refines. `photo.shown / label / done /
+    phase / compiling`; `preload()`; `timePhoto()` for the test. The close-up fetches it, builds the traced scene and lets the shaders
+    compile (three's compileAsync) once the sky is in and the view has rested 300 ms (`photoCan()`), so the first picture is quick.
+  - Whole-building photo mode gating (Daniel: "can't ray trace the showcase view" on fg-48, nothing in the log): `photoAsked()` /
+    `photoBlock()` give the reason; `photoNote()` shows it and logs each new reason (`plog`, kind `model`, "building photo mode: ...":
+    switched on, ready, scene built, first picture, failures). Not in Showcase = the note "Photo mode needs the Showcase look · tap to
+    switch" (tap switches the look). Still = the camera's own pose unchanged for 1 s (`lastCam`, `pointerHeld`), no longer `lastPoke`
+    (which redraws poke); a changed model re-builds the traced scene; the idle frame skips don't apply while it is switched on; watchdog
+    logs at 20 s, stops at 90 s. The toggle resets a stopped state (`settingsChanged`).
+  - Traced pictures don't start over for background work (Daniel: "it resets at like 170 passes"): the tracer restarts on ANY change of
+    drawing-buffer size, and saves/syncs (`refresh()` -> `rebuild()` + `poke()`) briefly lowered the moving resolution. While `bPhoto === 'on'`
+    the loop leaves the pixel ratio alone (`tracing`); `rebuild()` only marks the scene stale (soft: rebuilt when you next move); `hard(why)`
+    (unit picked, view, cutaway, replay, stage filter, settings, the sun's key changing) starts it again and logs "started again at N passes:
+    why"; the 60 s live sun skips while tracing; the facade light is raster-only and never marks it stale. Entering sets the full device
+    pixel ratio first and ends the OrbitControls glide (damping off for one update: its slow crawl crossed the 'moved' line ~30 s in);
+    while tracing, only a move over ~1 in (or a hair of a turn) counts. Finished = "Photo mode · finished, 300 passes" + log. Close-up the same (`staleHard`: textures and sky only; sun timer skips).
+  - Tablet test: `R.closeup.fastHalf`, `R.closeup.moving` (`timeFast(n, ratio)`, `timeMoving()`), `R.limits.showcase` (full / cheap shader
+    at tier and moving sharpness), photo `firstMs` / `againMs` / `fullMs` (close-up and building).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
