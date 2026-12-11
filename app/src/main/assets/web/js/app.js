@@ -11,6 +11,7 @@ import { N, onNative, fileUrl, isTablet, nativeInfo } from './native.js';
 import { createEditor } from './editor.js';
 import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
 import { checkedRows, STATUS } from './checklist.js';
+import { HELP } from './help.js';
 
 const $ = id => document.getElementById(id);
 loadState();
@@ -336,7 +337,7 @@ async function openCloseup(u, drop) {
   $('b-close').hidden = false;
   const w = (() => { const { dropWall } = planMod; const ww = drop && dropWall(drop); const n = drop && S.stackMap[drop] ? S.stackMap[drop].stacks.length : 1; return ww ? ww.len / n : 14; })();
   closeup = createUnitView($('uv3d'), {
-    unit: u, balcony: balconyFor(u, drop), unitWidth: w,
+    unit: u, drop, balcony: balconyFor(u, drop), unitWidth: w, wall: (drop && planMod.dropWall(drop)) || null,
     onPick: ev => {
       if (ev.repair) { editRepair(ui, ev.repair); return; }
       if (ev.place) {
@@ -365,6 +366,7 @@ $('uv-bar').addEventListener('click', e => {
   if (k === 'type') { balconySheet(closeup.unit, closeup.drop); return; }
   closeup.setPreset(k); uvBar(closeup.unit, closeup.drop);
 });
+window.__closeup = { open: (u, drop) => openCloseup(u, drop), view: () => closeup }; // for stills, tests and the tablet test
 function closeCloseup() { if (!closeup) return; closeup.dispose(); closeup = null; $('b-close').hidden = true; $('uv-bar').innerHTML = ''; }
 
 function balconySheet(u, drop) {
@@ -389,6 +391,7 @@ function balconySheet(u, drop) {
 function balconyFields(b, p) {
   const f = (k, l, unit) => `<div class="field"><label for="${p}-${k}">${l}</label><input id="${p}-${k}" type="number" inputmode="decimal" step="0.1" value="${esc(b[k] == null ? '' : b[k])}" class="${b.guess ? 'guess' : ''}"></div>`;
   return `<div class="btype">${f('width', 'Width ft')}${f('depth', 'Depth ft')}${f('rail', 'Rail and side wall height in')}${f('slab', 'Slab thickness in')}${f('sideThick', 'Side wall thickness in')}${f('sliders', 'Slider panels')}
+    <div class="field"><label for="${p}-floor">Floor</label><select id="${p}-floor">${[['tile', 'Tile'], ['coated', 'Coated deck'], ['concrete', 'Bare concrete']].map(([k, l]) => `<option value="${k}"${(b.floor || 'tile') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
     <div class="field"><label for="${p}-sides">Sides</label><select id="${p}-sides">${[['both', 'Wall both sides'], ['left', 'Wall left only'], ['right', 'Wall right only'], ['rail', 'Railing all round']].map(([k, l]) => `<option value="${k}"${(b.sides || 'both') === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
     ${+b.rail && +b.rail < 42 ? '<p class="small" style="color:var(--warn)">Rail under 42 in: below the usual minimum</p>' : ''}`;
 }
@@ -396,6 +399,7 @@ function readBalcony(p, base) {
   const o = { ...base };
   ['width', 'depth', 'rail', 'slab', 'sideThick', 'sliders'].forEach(k => { const el = $(p + '-' + k); if (el && el.value !== '') o[k] = +el.value; });
   const s = $(p + '-sides'); if (s) o.sides = s.value;
+  const fl = $(p + '-floor'); if (fl && (fl.value !== 'tile' || o.floor)) o.floor = fl.value;
   delete o.guess; return o;
 }
 
@@ -974,8 +978,13 @@ function renderSettings() {
   html.push(sec('model', 'Building model', 'style, quality, sun, wind', `<div class="card"><h3>Look</h3>
     <div class="row wrap">${[['realistic', 'Realistic'], ['clean', 'Clean model'], ['night', 'Night'], ['showcase', 'Showcase']].map(([k, l]) => `<button data-mstyle="${k}" class="${m.style === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     <div class="field"><label for="s-q">Quality</label><select id="s-q">${[['auto', 'Auto: as high as stays smooth'], ['low', 'Low: saves battery'], ['med', 'Medium'], ['high', 'High: shadows, moving water'], ['ultra', 'Ultra: sharpest shadows']].map(([k, l]) => `<option value="${k}"${m.quality === k ? ' selected' : ''}>${l}</option>`).join('')}</select></div></div>
-    <div class="card"><h3>Sun</h3><div class="sw"><span>Shadows follow the real time of day</span>${tog('sunLive', m.sunLive, 'data-m')}</div>
-    ${m.sunLive ? '' : `<div class="field"><label for="s-hour">Sun at ${esc(m.sunHour)}:00</label><input id="s-hour" type="range" min="6" max="19" step="1" value="${esc(m.sunHour)}"></div>`}</div>
+    <div class="card"><h3>Sun</h3>
+    <div class="row wrap">${[['real', 'Real time of day'], ['gold', 'Golden hour']].map(([k, l]) => `<button data-msun="${k}" class="${(m.sunMode || 'real') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+    ${m.sunMode === 'gold' ? '<p class="muted small">A warm, low sun all day. The close-up and the building keep this light whatever the hour.</p>' : `<div class="sw"><span>Shadows follow the real time of day</span>${tog('sunLive', m.sunLive, 'data-m')}</div>
+    ${m.sunLive ? '<p class="muted small">The light is worked out again in the background as the sun moves.</p>' : `<div class="field"><label for="s-hour">Sun at ${esc(m.sunHour)}:00</label><input id="s-hour" type="range" min="6" max="19" step="1" value="${esc(m.sunHour)}"></div>`}`}</div>
+    <div class="card"><h3>Photo mode</h3><p class="muted small">When the view rests for a second, the picture is refined with traced light and reflections. It stops the moment you move.</p>
+    <div class="sw"><span>In the unit close-up</span>${tog('photoClose', m.photoClose !== false, 'data-m')}</div>
+    <div class="sw"><span>On the whole building <small class="muted">(Showcase look; slow on this tablet)</small></span>${tog('photoBld', !!m.photoBld, 'data-m')}</div></div>
     <div class="card"><h3>Wind limit for the stages</h3><p class="muted small">The wind card and arrow turn orange near this and red over it. Gusts count.</p>
     <div class="field"><label for="s-wind">Limit in mph</label><input id="s-wind" type="number" min="5" max="60" step="1" value="${esc(st.windLimit)}"></div></div>`));
   html.push(sec('balcony', 'Balcony types', st.balconyTypes.length + ' types', `<div class="card"><p class="muted small">Front railing, a knee wall on each side, the wall with sliders at the back. Grey numbers are guesses from the floor plan until you type over them. A single unit can get its own sizes from its card (Balcony type, Custom).</p>
@@ -1045,6 +1054,9 @@ function renderSettings() {
     <p class="muted small">Your tags, markups, repairs and notes are copied to “Frame Grabber backup” in the tablet folder every couple of minutes.</p>
     ${st.output ? '<button id="s-restore">Restore from that backup</button>' : '<p class="muted small">Pick a tablet folder under Reports and PDFs to turn this on.</p>'}</div>
     <div class="card"><h3>About</h3><p class="muted small">Frame Grabber ${esc(nativeInfo().version || '')}${isTablet ? '' : ' (browser preview)'}</p><div id="upd-card">${updHtml()}</div></div>`));
+  const hl = st.helpLang === 'es' ? 'es' : 'en';
+  html.push(sec('help', hl === 'es' ? 'Ayuda' : 'Help', hl === 'es' ? 'cómo funciona cada cosa nueva' : 'how each new thing works', `<div class="card"><div class="row wrap"><button data-helplang="en" class="${hl === 'en' ? 'on' : ''}">English</button><button data-helplang="es" class="${hl === 'es' ? 'on' : ''}">Español</button></div>
+    ${HELP[hl].map(([t, x]) => `<h3>${esc(t)}</h3><p class="small">${esc(x)}</p>`).join('')}</div>`));
   $('settings').innerHTML = html.join('');
   const q = $('s-find'); if (q && lastFind) { q.value = lastFind; filterSettings(lastFind); }
 }
@@ -1068,7 +1080,7 @@ $('settings').addEventListener('change', e => {
   if (id === 's-addr') S.settings.address = v.trim();
   if (id === 's-gap') { S.settings.groupGapMin = Math.max(1, +v || 10); regroup(); }
   if (id === 's-q') { S.settings.model.quality = v; if (building) building.setQuality(v); }
-  if (id === 's-hour') { S.settings.model.sunHour = +v; if (building) building.sunNow(); renderSettings(); }
+  if (id === 's-hour') { S.settings.model.sunHour = +v; if (building) building.sunNow(); if (closeup) closeup.settingsChanged(); renderSettings(); }
   if (id === 's-wind') { S.settings.windLimit = Math.max(5, +v || 25); S.settings.filled.wind = true; renderCards(); if (building && wind) building.setWind(wind); }
   if (e.target.dataset.dropbal) { const d = e.target.dataset.dropbal; if (v) S.settings.dropBalcony[d] = v; else delete S.settings.dropBalcony[d]; if (building) building.refresh(); }
   save();
@@ -1080,7 +1092,10 @@ $('settings').addEventListener('click', async e => {
   if (b.dataset.stamp) { S.settings.stamp[b.dataset.stamp] = !S.settings.stamp[b.dataset.stamp]; save(); renderSettings(); }
   if (b.dataset.corner) { S.settings.wmCorner = b.dataset.corner; save(); renderSettings(); }
   if (b.dataset.mstyle) { S.settings.model.style = b.dataset.mstyle; save(); if (building) building.setStyle(b.dataset.mstyle); renderSettings(); }
-  if (b.dataset.m === 'sunLive') { S.settings.model.sunLive = !S.settings.model.sunLive; save(); if (building) building.sunNow(); renderSettings(); }
+  if (b.dataset.m === 'sunLive') { S.settings.model.sunLive = !S.settings.model.sunLive; save(); if (building) building.sunNow(); if (closeup) closeup.settingsChanged(); renderSettings(); }
+  if (b.dataset.m === 'photoClose' || b.dataset.m === 'photoBld') { const k = b.dataset.m; S.settings.model[k] = k === 'photoClose' ? S.settings.model[k] === false : !S.settings.model[k]; save(); if (building) building.settingsChanged(); if (closeup) closeup.settingsChanged(); renderSettings(); }
+  if (b.dataset.msun) { S.settings.model.sunMode = b.dataset.msun; save(); if (building) building.sunNow(); if (closeup) closeup.settingsChanged(); renderSettings(); }
+  if (b.dataset.helplang) { S.settings.helpLang = b.dataset.helplang; save(); renderSettings(); }
   if (b.dataset.feat) {
     const k = b.dataset.feat; S.settings.features[k] = !on(k); save(); renderSettings();
     if (building) { if (['styles', 'sun', 'surroundings'].includes(k)) building.setStyle(on('styles') ? S.settings.model.style : 'realistic'); building.refresh(); }

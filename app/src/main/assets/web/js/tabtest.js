@@ -68,6 +68,26 @@ function library() {
   return o;
 }
 
+/** fg-48: a standard balcony close-up, off screen: how long the light takes, a frame of the fast view, photo mode passes a second. */
+async function closeupBench(say) {
+  const { createUnitView } = await import('./unitview.js');
+  const host = document.createElement('div');
+  host.style.cssText = `position:fixed;left:0;top:0;width:${innerWidth}px;height:${innerHeight}px;opacity:0;pointer-events:none;z-index:-1`;
+  document.body.appendChild(host);
+  const bal = (S.settings.balconyTypes || [])[0] || { width: 14, depth: 6, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 2 };
+  let view = null; const out = {};
+  try {
+    view = createUnitView(host, { unit: '', drop: null, balcony: bal, unitWidth: 14, bench: true, noKeep: true });
+    const b = await within(view.whenBaked, 10 * 60000, 'The light');
+    out.bake = b; out.cores = view.info().workers;
+    await new Promise(r => setTimeout(r, 300));
+    say('the fast view'); out.fast = view.timeFast(20);
+    say('photo mode');
+    try { out.photo = await within(view.timePhoto(8000), 5 * 60000, 'Photo mode'); } catch (e) { out.photo = { err: e.message }; }
+  } finally { try { view && view.dispose(); } catch (e) { /* gone */ } host.remove(); }
+  return out;
+}
+
 /** Runs every part and returns the result. say(text) hears each step; bld is the building model (window.__bld). */
 export async function runTabletTest(say, bld) {
   if (running) throw new Error('The test is already running');
@@ -107,6 +127,13 @@ export async function runTabletTest(say, bld) {
       tell('The 3D model');
       await part(R, 'model', () => bld.bench(t => tell('The 3D model: ' + t)));
     } else R.model = { err: 'the model was not open' };
+    // fg-48: the numbers behind the realism choices (light bake, close-up, photo mode, full-screen passes, triangles against draw calls)
+    tell('The close-up: working out the light');
+    await part(R, 'closeup', () => closeupBench(t => tell('The close-up: ' + t)));
+    if (bld && bld.benchLimits) {
+      tell('The 3D model: limits');
+      await part(R, 'limits', () => within(bld.benchLimits(t => tell('The 3D model: ' + t)), 10 * 60000, 'The limits part'));
+    }
     R.library = library();
     R.videos = [];
     for (const v of pickVideos()) {
@@ -153,6 +180,21 @@ export function summary(R) {
     const m = (what, view) => R.model.find(r => r.what === what && r.view === view);
     const sh = m('showcase high', 'close'), ns = m('showcase high, no shadows', 'close'), lo = m('showcase low', 'close');
     if (sh) L.push(`Model: showcase at high quality takes ${fx(sh.ms)} ms a frame up close (${Math.round(1000 / sh.ms)} a second)${ns ? `, ${fx(ns.ms)} ms without shadows` : ''}${lo ? `, ${fx(lo.ms)} ms at low quality` : ''}`);
+  }
+  const cu = R.closeup;
+  if (cu && cu.bake && cu.bake.full) L.push(`Close-up light: worked out in ${fx(cu.bake.full.ms / 1000)} s on ${cu.bake.full.workers} core${cu.bake.full.workers === 1 ? '' : 's'} (${fx(cu.bake.full.rays / 1e6)} million rays)${cu.bake.quick ? `, first look after ${fx(cu.bake.quick.ms / 1000)} s` : ''}`);
+  else if (cu && (cu.err || (cu.bake && cu.bake.err))) L.push('Close-up light: ' + (cu.err || cu.bake.err));
+  if (cu && cu.fast) L.push(`Close-up fast view: ${fx(cu.fast.ms)} ms a frame (${Math.round(1000 / Math.max(.1, cu.fast.ms))} a second) at ${cu.fast.px}, ${cu.fast.calls} draw calls`);
+  const lm = R.limits, pb = lm && lm.photoBuilding;
+  if ((cu && cu.photo) || pb) L.push('Photo mode: close-up ' + (cu && cu.photo ? (cu.photo.err ? cu.photo.err : `${cu.photo.perS} passes a second at ${cu.photo.px}`) : 'not run') + '; whole building ' + (pb ? (pb.err ? pb.err : `${pb.perS} passes a second at ${pb.px}`) : 'not run'));
+  if (lm && lm.facadeBake && !lm.facadeBake.err) L.push(`Building light: ${lm.facadeBake.kinds} kinds of facade tile worked out in ${fx(lm.facadeBake.ms / 1000)} s on ${lm.facadeBake.workers} core${lm.facadeBake.workers === 1 ? '' : 's'}`);
+  if (lm && Array.isArray(lm.post) && lm.post.length) {
+    const p = w => lm.post.find(x => x.what.includes(w)), ex = x => x ? (x.extraMs >= 0 ? '+' : '') + fx(x.extraMs) + ' ms' : '?';
+    L.push(`Full-screen passes on showcase high (a frame is ${fx(lm.post[0].ms)} ms now): glow at full size ${ex(p('full size'))}, half ${ex(p('half size'))}, quarter ${ex(p('quarter size'))}; shading pass ${ex(p('occlusion'))}`);
+  }
+  if (lm && lm.trisSweep && lm.callsSweep) {
+    const k = n => n >= 1e6 ? fx(n / 1e6) + 'M' : Math.round(n / 1000) + 'k';
+    L.push('Triangles at 20 draw calls: ' + lm.trisSweep.map(r => `${k(r.tris)} = ${fx(r.ms)} ms`).join(', ') + '. Draw calls at 160k triangles: ' + lm.callsSweep.map(r => `${r.calls} = ${fx(r.ms)} ms`).join(', '));
   }
   (R.videos || []).forEach(v => {
     const t = v.test, short = Math.min(v.w || 0, v.h || 0), label = short >= 2000 ? '4K' : '1080p';

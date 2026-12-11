@@ -104,7 +104,7 @@ Read this first and open only the files the task touches.
   Shutters and weather walls come from the field app (`openingsFor`): shutters only where "In place", plywood (`plyMat`) while a weather
   wall is up; the one-in-four scatter is only used until a sync file carries `openings`.
 - `js/unitview.js` — close-up of one unit's balcony to scale (floor, soffit overhead, edge, railing, side knee
-  walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`.
+  walls, slider wall); repairs pinned by surface + local point `{s, p:[x,y,z]}`. Rebuilt in fg-48 (see below).
 - `js/repairs.js` — repair editor sheet (code, stages, size, before/during/after photos, notes) and measure-on-photo.
   Measure calls `findScale`; `scaleFrom()` solves a homography (both codes) or affine (one) from photo px to card inches.
 - `js/claude.js` — Claude through the field app: `ask(kind, ref, data, images)` uploads "FG request <id>.json" (+ "img<n>.txt"
@@ -183,6 +183,50 @@ Read this first and open only the files the task touches.
   "sharp when still": movement is judged from the camera's real position each frame (the OrbitControls 'change' event fired at rest,
   so idle never started); 0.7 s still = redraw at full device pixel ratio, then only every 12th frame; back to the tier's ratio on
   movement; autoQ ignores sharp frames. `stillInfo()` for tests.
+- fg-48 realism (scope: ray-traced light baked on the CPU, reflection capture, photo mode; the tablet has no GPU headroom, see fg-38):
+  - Close-up `js/unitview.js` `createUnitView(host, { unit, drop, balcony, unitWidth, wall, onPick, bench, noKeep })`: same API as before
+    (SURFACES, `dims()`, refresh / setPreset / placing / snapshot / dispose) plus `whenBaked`, `info()`, `settingsChanged()`, `timeFast()`,
+    `timePhoto()`. Test hook `window.__closeup.open(u, drop)` / `.view()` (app.js).
+  - `js/rmodel.js`: `modelOpts(dims, { imp, shut, ply, film, deck, floor, floors })` -> options (`optsKey` = cache key), `buildModel(o)` ->
+    `quads` (big flat surfaces, `bake` = light texels per foot, `dys` = floors they repeat on), `parts` (small parts as triangle soups per
+    material), `picks` (tap rectangles per SURFACES key). `PROFILE` i / n / m = impact (Unit 406 photo: 4 in frame, 3.5 in stiles, dark
+    mirror glass) / non-impact (Unit 210: 1.5-2 in, clear glass, insect screens on window lower sashes) / unknown (medium). `layout()` packs
+    the quads' light textures into one 512-wide atlas; `partSets()` groups parts per material and overhead-or-not. No DOM: workers build it too.
+  - `js/rbake.js` (bake core: `occluders`, `sampler`, `bakeShare`, `bakeTiles`, `QUALITY` quick/full), `js/rworker.js` (module Worker),
+    `js/rbaker.js` (pool of `cores()` = hardwareConcurrency - 1, max 7; `bakeUnit`, `skyPicture`, `bakeFacade`, `stopBakes`; kept bakes
+    `files/bake/<key>.bin` + `index.json`, newest 14, written with `N.saveImage` / `N.writeText`, read with `fileUrl`). Sample = RGB sky +
+    one bounce, A = sun disc visible. Small parts are sampled pulled 35% toward their triangle's middle (pickets sit inside rails).
+  - `js/rsky.js` (`makeSky({elev, azim})`, `skyRows`, `skyTexture`, `withSun`, `sunAngles`, `GOLDEN`; equirect u = atan(z,x)/2pi+.5,
+    v = asin(y)/pi+.5, row 0 at the bottom, flipY false), `js/rtextures.js` (stucco, tile, `deck('coated'|'concrete')`), `js/rsun.js`
+    (`sunDir`, `goldenDir`, `modelSun()`, `goldMode()`; building.js re-exports `sunDir`).
+  - Fast view: `useBake(mat, perVertex)` patches MeshStandardMaterial in `onBeforeCompile` (the #include lines are UNEXPANDED there: it
+    swaps in edited copies of `ShaderChunk.lights_fragment_begin` / `_maps`); atlas = half-float DataTexture on `lightMap` channel 1 (`uv1`),
+    small parts use attribute `baked`. `capture()` = CubeCamera 256 -> PMREM for glass and frames. ~20 draw calls. Sun moves 3 degrees ->
+    `reSun()` re-bakes in the background (60 s timer); night or sun under 4 degrees -> golden hour.
+  - Photo mode `js/rphoto.js` `createPhoto(renderer, { kind, scale, bounces, textureSize })` wraps vendor `three-gpu-pathtracer.module.js`
+    (0.0.23, + `three-mesh-bvh.module.js` 0.7.8, both MIT, bundled with esbuild, `three` -> `./three.module.js`; r160 needs
+    `Scene.prototype.environmentRotation / backgroundRotation / environmentIntensity`, set there). Starts after 1 s still, shows from 6
+    passes (`SHOW`), tiles a side adapt to the step time, DenoiseMaterial on draw, max 300 passes. `tracePrep()` swaps glass to transmission
+    materials and the sun lamp for a sun disc in the sky (`withSun`). `pt.dispose()` of 0.0.23 throws: rphoto disposes the parts itself.
+  - Repairs as they stand `js/rdecals.js`: `stageKey(r)`, `isLinear(r)` (crack / LF / length only), `decalCanvas({linear, stage, mk, w, h})`
+    (mark = outline + hatch or a line; prep = chipped concrete or routed groove, mark-out still visible; insp = plastic lath + fasteners or
+    sealant bead; rep = fresh grey patch or 7 in band; fin = faint), `tileOff(u)` (tile removal prepped -> bare slab), `filmOn(drop)` (blue
+    protective film + tape from the first Prepped repair on the drop until all are Final OK; display only). New optional repair field `mk`
+    ('spray' | 'crayon' | 'marker' | 'orange', missing = spray; picker `rp-mk` in the repair sheet, written only when picked).
+  - Openings: `imp` ('impact' | 'non' | '') per unit portion from the field app (`unitLook()` in unitview.js; sync.js `normalize()` passes it
+    through, also from a backup file's `collections.units`). Shutter stacks only where `shut.st === 'in'`; `rep` wall/new = plywood.
+    Balcony type / custom gets optional `floor` ('tile' | 'coated' | 'concrete', select in `balconyFields`).
+  - Building (`building.js`): facade light per kind of tile (`tref.key` = balcony/window + width + facing + top floor), baked once by
+    `bakeFacade` and reused: `facadeVerts` / `facadeSample` / `facadeScene` / `facadeAsk` / `facadeFill`; attribute `fbake` on the merged
+    tile meshes (stored as 1 - ratio so a mesh WITHOUT it reads 0,0,0,1 = unshaded; patch `facadeLit(mat)`); the painted shade planes
+    (`shadeMat`, `sideShade`) hide while it is on. Still 18 tile meshes. Sun glints: one `THREE.Points` (`glintMat`, `buildGlints`), no bloom.
+    Whole-building photo mode: `photoStep` / `tracePrep` (instanced meshes are expanded with `expand()`, shader-material meshes and the
+    lamps left out, sky + sun disc as the only light; Showcase only; auto-turn stays off while it is switched on). `realismInfo()` for tests.
+  - Settings (existing Building model card): `model.sunMode` 'real' | 'gold', `model.photoClose` (default true), `model.photoBld` (false);
+    `settings.helpLang`. Help card = `sec('help')` in app.js from `js/help.js` (`HELP.en` / `HELP.es`: add an entry to both per feature).
+  - Tablet test: `closeupBench()` in tabtest.js -> `R.closeup` { bake { quick, full }, fast, photo }; `bld.benchLimits()` -> `R.limits`
+    { facadeBake, post [straight, off-screen, bloom full/half/quarter, ambient occlusion], trisSweep, callsSweep, photoBuilding }.
+    Measures only. `summary(R)` prints them.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
