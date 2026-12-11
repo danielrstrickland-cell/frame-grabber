@@ -5,25 +5,14 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import { Sky } from '../vendor/Sky.js';
 import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today, repairColor, balconyFor, dropsForUnit, codeOf, openingsFor } from './state.js';
 import { P, OUTLINE, DROPS, FLOOR_H, inside, dropWall } from './plan.js';
+import { sunDir, modelSun, goldMode } from './rsun.js';
+import { sunAngles, makeSky, skyTexture, withSun } from './rsky.js';
+export { sunDir };
 export { DROPS };
 
 const BALCONY = new Set([1, 2, 6, 9, 14, 20, 22, 23, 27, 32, 35]);
 const STATUS = { done: 0x5aa02c, progress: 0xf29a1f, none: 0xb9b6ae, unknown: 0x93a1ad, sel: 0xff5a1f };
-const LAT = 26.663, LON = -80.037;
 const QUALITY = ['low', 'med', 'high', 'ultra'];
-
-/** Sun direction for Palm Beach at a given time: {x north, y up, z east}, altitude in radians. */
-export function sunDir(date) {
-  const rad = Math.PI / 180, d = date.valueOf() / 864e5 - 0.5 + 2440588 - 2451545;
-  const M = rad * (357.5291 + 0.98560028 * d);
-  const C = rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M));
-  const L = M + C + rad * 102.9372 + Math.PI, e = rad * 23.4397;
-  const dec = Math.asin(Math.sin(L) * Math.sin(e)), ra = Math.atan2(Math.sin(L) * Math.cos(e), Math.cos(L));
-  const H = rad * (280.16 + 360.9856235 * d) - rad * -LON - ra, phi = rad * LAT;
-  const alt = Math.asin(Math.sin(phi) * Math.sin(dec) + Math.cos(phi) * Math.cos(dec) * Math.cos(H));
-  const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(phi) - Math.tan(dec) * Math.cos(phi)) + Math.PI;
-  return { x: Math.cos(az) * Math.cos(alt), y: Math.sin(alt), z: Math.sin(az) * Math.cos(alt), alt };
-}
 
 function canvasTex(w, h, draw) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -619,6 +608,8 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       let nv = 0, ni = 0;
       g.list.forEach(m => { nv += m.geometry.attributes.position.count; ni += m.geometry.index.count; });
       const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2);
+      const lit = style === 'showcase' && g.mat.isMeshStandardMaterial, fb = lit ? new Float32Array(nv * 4) : null, fbRec = lit ? new Array(nv) : null, fbIdx = lit ? new Int32Array(nv) : null;
+      if (lit) facadeLit(g.mat);
       const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni), owners = new Uint16Array(ni / 3), uds = [];
       let vo = 0, io = 0;
       g.list.forEach((m, mi) => {
@@ -630,6 +621,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
           _v.fromBufferAttribute(N, i).applyMatrix3(_nm).normalize(); nor.set([_v.x, _v.y, _v.z], (vo + i) * 3);
           uv[(vo + i) * 2] = U.getX(i); uv[(vo + i) * 2 + 1] = U.getY(i);
         }
+        if (lit) facadeVerts(m, pos, nor, vo, P.count, fb, fbRec, fbIdx);
         for (let i = 0; i < I.count; i++) idx[io + i] = I.getX(i) + vo;
         owners.fill(mi, io / 3, (io + I.count) / 3);
         uds.push(m.userData);
@@ -640,13 +632,159 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      if (lit) geo.setAttribute('fbake', new THREE.BufferAttribute(fb, 4));
       geo.setIndex(new THREE.BufferAttribute(idx, 1));
       geo.computeBoundingSphere(); geo.computeBoundingBox();
       const mm = new THREE.Mesh(geo, g.mat);
       mm.castShadow = g.shadow; mm.matrixAutoUpdate = false;
-      mm.userData = { merged: true, owners, uds };
+      mm.userData = { merged: true, owners, uds, fbRec, fbIdx };
       tiles.add(mm);
     });
+    buildGlints();
+    facadeAsk();
+  }
+
+  // ---------- fg-48: baked light on the facade tiles ----------
+  // Each kind of tile (balcony or window, its width, which way it faces, top floor or not) has its light worked out once in the
+  // bake workers from a little scene of slabs and knee walls, then every tile of that kind reuses it. Per corner: how much of the
+  // open sky's light arrives (rgb, stored as 1 - ratio) and how much of the sun (a). A mesh without the attribute reads 0,0,0,1 =
+  // unshaded, so nothing else that shares these materials changes. Costs one extra value per corner on the graphics chip.
+  const facade = { recs: new Map(), sunKey: '', busy: false, ms: 0, gen: 0, on: false };
+  function facadeLit(mat) {
+    if (mat.userData.fb) return; mat.userData.fb = 1;
+    mat.onBeforeCompile = sh => {
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 fbake;\nvarying vec4 vFb;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFb = fbake;');
+      const begin = THREE.ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight ); directLight.color *= vFb.a;') + '\nirradiance *= ( 1.0 - vFb.rgb );';
+      const maps = THREE.ShaderChunk.lights_fragment_maps.replace('iblIrradiance += getIBLIrradiance( geometryNormal );', 'iblIrradiance += getIBLIrradiance( geometryNormal ) * ( 1.0 - vFb.rgb );');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vFb;').replace('#include <lights_fragment_begin>', begin).replace('#include <lights_fragment_maps>', maps);
+    };
+    mat.customProgramCacheKey = () => 'fb1';
+    mat.needsUpdate = true;
+  }
+  const _c = new THREE.Vector3();
+  function facadeRec(t) {
+    let r = facade.recs.get(t.key);
+    if (!r) facade.recs.set(t.key, r = { t, samples: [], idx: new Map(), out: null, baked: 0 });
+    return r;
+  }
+  function facadeSample(r, lx, ly, lz, nx, ny, nz) {
+    const k = Math.round(lx * 10) + ',' + Math.round(ly * 10) + ',' + Math.round(lz * 10) + ',' + Math.round(nx * 2) + Math.round(ny * 2) + Math.round(nz * 2);
+    let i = r.idx.get(k);
+    if (i == null) { i = r.samples.length / 6; r.idx.set(k, i); r.samples.push(lx, ly, lz, nx, ny, nz); }
+    return i;
+  }
+  /** The corners of one tile part, in the tile's own directions (x along the wall, y up, z out), each pulled a little toward its face's middle. */
+  function facadeVerts(m, pos, nor, vo, count, fb, fbRec, fbIdx) {
+    const t = m.tref;
+    for (let i = 0; i < count; i++) { fb[(vo + i) * 4 + 3] = 1; fbIdx[vo + i] = -1; }
+    if (!t) return;
+    const r = facadeRec(t);
+    for (let f0 = 0; f0 + 3 < count; f0 += 4) {
+      _c.set(0, 0, 0); for (let i = 0; i < 4; i++) { _c.x += pos[(vo + f0 + i) * 3] / 4; _c.y += pos[(vo + f0 + i) * 3 + 1] / 4; _c.z += pos[(vo + f0 + i) * 3 + 2] / 4; }
+      for (let i = 0; i < 4; i++) {
+        const v = vo + f0 + i, x = pos[v * 3] + (_c.x - pos[v * 3]) * .3 - t.cx, y = pos[v * 3 + 1] + (_c.y - pos[v * 3 + 1]) * .3 - t.base, z = pos[v * 3 + 2] + (_c.z - pos[v * 3 + 2]) * .3 - t.cz;
+        const nX = nor[v * 3], nY = nor[v * 3 + 1], nZ = nor[v * 3 + 2];
+        const si = facadeSample(r, x * t.ux + z * t.uz, y, x * t.nx + z * t.nz, nX * t.ux + nZ * t.uz, nY, nX * t.nx + nZ * t.nz);
+        fbRec[v] = r; fbIdx[v] = si;
+        if (facade.on && r.out && si < r.baked) fb.set(r.out.subarray(si * 4, si * 4 + 4), v * 4);
+      }
+    }
+  }
+  /** The little scene that shades one kind of tile: the wall behind, and the slabs, knee walls and top rails of it and its neighbours. */
+  function facadeScene(t) {
+    const tr = [];
+    const bx = (cx, cy, cz, sx, sy, sz) => {
+      const x0 = cx - sx / 2, x1 = cx + sx / 2, y0 = cy - sy / 2, y1 = cy + sy / 2, z0 = cz - sz / 2, z1 = cz + sz / 2;
+      const q = (a, b, c, d) => tr.push(...a, ...b, ...c, ...a, ...c, ...d);
+      q([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]); q([x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]);
+      q([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]); q([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+      q([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]); q([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+    };
+    bx(0, 5, -.5, 120, 90, 1); // the building behind
+    if (t.balcony) for (let c = -1; c <= 1; c++) for (let j = -1; j <= 1; j++) {
+      const ox = c * (t.w + 1.2), oy = j * FLOOR_H;
+      if (j === 1 && t.top) { bx(ox, oy + .35, 2.75, t.w, .7, 5.5); continue; } // the roof slab over the top floor
+      bx(ox, oy + .35, 2.75, t.w, .7, 5.5); bx(ox - t.w / 2 + .3, oy + 2.45, 2.75, .6, 3.5, 5.5); bx(ox + t.w / 2 - .3, oy + 2.45, 2.75, .6, 3.5, 5.5); bx(ox, oy + 3.95, 5.35, t.w - 1.2, .4, .55);
+    }
+    const tris = new Float32Array(tr), cols = new Float32Array(tris.length).fill(.78);
+    return { tris, cols };
+  }
+  let facadeTestSun = null; // the tablet test bakes for an afternoon sun whatever the hour
+  const fSun = () => facadeTestSun || sunNowDir;
+  const facadeSunKey = () => style === 'showcase' && fSun().y > .03 ? Math.round(fSun().alt * 60 / Math.PI) + '_' + Math.round(Math.atan2(fSun().x, fSun().z) * 60 / Math.PI) : '';
+  /** Work out (or work out again) whatever isn't baked for this sun yet; fills the tiles in when it's done. */
+  async function facadeAsk() {
+    const key = facadeSunKey();
+    if (key !== facade.sunKey) { facade.sunKey = key; facade.gen++; facade.recs.forEach(r => { r.out = null; r.baked = 0; }); facade.on = false; shadeMat.visible = sideShade.visible = true; }
+    if (!key || facade.busy) return;
+    const todo = [...facade.recs.values()].filter(r => r.samples.length / 6 > r.baked);
+    if (!todo.length) return;
+    facade.busy = true;
+    const gen = facade.gen, t0 = performance.now(), d = fSun();
+    try {
+      const { bakeFacade } = await import('./rbaker.js');
+      const jobs = todo.map(r => ({ ...facadeScene(r.t), samples: new Float32Array(r.samples), sun: sunAngles(d.x * r.t.ux + d.z * r.t.uz, d.y, d.x * r.t.nx + d.z * r.t.nz, 3) }));
+      const outs = await bakeFacade(jobs);
+      if (gen === facade.gen) {
+        todo.forEach((r, i) => { r.out = outs[i]; r.baked = outs[i].length / 4; });
+        facade.ms = Math.round(performance.now() - t0); facade.keys = facade.recs.size; facade.samples = todo.reduce((a, r) => a + r.baked, 0);
+        facade.on = true; facadeFill();
+      }
+    } catch (e) {
+      facade.busy = false;
+      if (String(e.message) === 'stopped') return; // a close-up took the workers: asked again at the next rebuild
+      import('./state.js').then(m => m.logEvent('model', 'facade light: ' + e.message)); facade.err = e.message;
+    }
+    facade.busy = false;
+    if ([...facade.recs.values()].some(r => r.samples.length / 6 > r.baked) && !facade.err) facadeAsk();
+  }
+  function facadeFill() {
+    tiles.children.forEach(m => {
+      const u = m.userData; if (!u || !u.fbRec) return;
+      const a = m.geometry.attributes.fbake; if (!a) return;
+      for (let v = 0; v < a.count; v++) { const r = u.fbRec[v], si = u.fbIdx[v]; if (r && r.out && si >= 0 && si < r.baked) a.array.set(r.out.subarray(si * 4, si * 4 + 4), v * 4); }
+      a.needsUpdate = true;
+    });
+    // the painted-in shading under the slabs stood in for this: put it away while the real thing is on
+    shadeMat.visible = sideShade.visible = !facade.on;
+    if (glints) { const a = glints.geometry.attributes.vis; glintRef.forEach(([r, si], i) => { a.array[i] = r.out && si < r.baked ? r.out[si * 4 + 3] : 1; }); a.needsUpdate = true; }
+    ptStale = true; poke();
+  }
+  function facadeSun() { if (facadeSunKey() !== facade.sunKey) facadeAsk(); }
+
+  // ---------- fg-48: sun glints on the glass, as small sprites (one draw call) instead of a full-screen bloom ----------
+  const glintAt = [], glintRef = [];
+  let glints = null;
+  const glintMat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, toneMapped: false,
+    uniforms: { sunDir: { value: new THREE.Vector3(0, 1, 0) }, tint: { value: new THREE.Color(1, .93, .8) }, scale: { value: 1 } },
+    vertexShader: `attribute vec3 nrm; attribute float vis; uniform vec3 sunDir; uniform float scale; varying float k;
+      void main(){ vec3 V = normalize(cameraPosition - position); vec3 R = reflect(-sunDir, nrm);
+        k = pow(max(dot(R, V), 0.0), 260.0) * vis * step(0.02, dot(nrm, sunDir)) * step(0.0, dot(nrm, V)) * step(0.03, sunDir.y);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+        gl_PointSize = k > 0.02 ? clamp(scale * (0.45 + k) * 2600.0 / -mv.z, 3.0, 56.0) : 0.0; }`,
+    fragmentShader: `uniform vec3 tint; varying float k;
+      void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float r = length(p);
+        float core = exp(-r * r * 9.0), star = exp(-abs(p.x) * 14.0) * exp(-abs(p.y) * 2.2) + exp(-abs(p.y) * 14.0) * exp(-abs(p.x) * 2.2);
+        float a = (core + star * 0.55) * k * smoothstep(1.0, 0.6, r); if (a < 0.004) discard; gl_FragColor = vec4(tint * a * 1.6, a); }`,
+  });
+  function buildGlints() {
+    if (glints) { scene.remove(glints); glints.geometry.dispose(); glints = null; }
+    glintRef.length = 0;
+    if (style !== 'showcase' || !glintAt.length) return;
+    const n = glintAt.length, pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), vis = new Float32Array(n).fill(1);
+    glintAt.forEach((g, i) => {
+      const t = g.tref, h = Math.sin(i * 12.9898) * 43758.5453, j = (h - Math.floor(h) - .5) * .05, h2 = Math.sin(i * 78.233) * 12543.123, j2 = (h2 - Math.floor(h2) - .5) * .03;
+      pos.set([t.cx + t.ux * g.along + t.nx * (g.out + .35), t.base + g.y, t.cz + t.uz * g.along + t.nz * (g.out + .35)], i * 3);
+      // no pane of glass is perfectly flat or plumb: a small tilt each, so they catch the sun one after another as you move
+      const nx = t.nx + t.ux * j, nz = t.nz + t.uz * j, l = Math.hypot(nx, j2, nz); nrm.set([nx / l, j2 / l, nz / l], i * 3);
+      const r = facadeRec(t), si = facadeSample(r, g.along, g.y, g.out + .2, 0, 0, 1); glintRef.push([r, si]);
+      if (facade.on && r.out && si < r.baked) vis[i] = r.out[si * 4 + 3];
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('nrm', new THREE.BufferAttribute(nrm, 3)); geo.setAttribute('vis', new THREE.BufferAttribute(vis, 1));
+    glints = new THREE.Points(geo, glintMat); glints.frustumCulled = false; glints.renderOrder = 6; glints.name = 'glints';
+    scene.add(glints);
   }
   /** What a tap hit: for a merged tile mesh, the unit the touched triangle came from. */
   const hitData = h => { const u = h.object.userData; return u && u.merged ? (u.uds[u.owners[h.faceIndex]] || {}) : u; };
@@ -656,6 +794,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     tiles.clear(); labels.clear(); pins.clear(); repMarks.clear(); repBadges = [];
     const drawnRep = new Set(), showRep = on('repairs') && (viewMode === 'status' || viewMode === 'repairs') && !setupMode && !stageMode;
     const trims = [], blades = [];
+    glintAt.length = 0;
     Object.keys(unitSpots).forEach(k => delete unitSpots[k]);
     const stackSpots = {};
     Object.keys(DROPS).forEach(drop => {
@@ -676,9 +815,11 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
           const ud = { drop, unit, floor: f, stack: stacks[k] };
           const cx = ax + ux * len * tc, cz = az + uz * len * tc;
           if (unit) unitSpots[unit] = unitSpots[unit] || { x: cx, z: cz, y: base + 5, nx, nz, drop };
+          // fg-48: which kind of tile this is for the baked light (same kind and facing = same light, worked out once)
+          const tref = { key: (balcony ? 'b' : 'w') + (Math.round(w * 2) / 2) + '|' + Math.round(Math.atan2(nz, nx) * 12 / Math.PI) + (ux * nz - uz * nx >= 0 ? '+' : '-') + (f === FLOORS ? 't' : ''), cx, cz, base, ux, uz, nx, nz, w, balcony, top: f === FLOORS };
           const put = (m, along, out, y, shadow) => {
             m.position.set(cx + ux * along + nx * out, base + y, cz + uz * along + nz * out);
-            m.rotation.y = rot; m.userData = ud; if (shadow) m.castShadow = true; tiles.add(m);
+            m.rotation.y = rot; m.userData = ud; m.tref = tref; if (shadow) m.castShadow = true; tiles.add(m);
           };
           const sel = selected === unit;
           // showcase with nothing to report: the building as it looks, no status colours
@@ -697,6 +838,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
           if (balcony) {
             put(new THREE.Mesh(box(Math.max(.5, w), .7, 5.5), slabMat), 0, 2.75, .35, true);
             put(new THREE.Mesh(box(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : showG ? (w > 16 ? glass4 : glass2) : glassMat), 0, .25, FLOOR_H / 2);
+            if (showG && !wallUp) glintAt.push({ tref, along: 0, out: .5, y: FLOOR_H / 2 });
             if (wallUp) put(new THREE.Mesh(box(Math.max(.5, w - 1.3), FLOOR_H - 2.6, .25), plyMat), 0, .55, FLOOR_H / 2 + .2, true); // weather wall where the sliders came out
             // side knee walls and the front railing in the unit's colour
             if (showG) {
@@ -726,6 +868,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
                 put(new THREE.Mesh(box(cw + 2, wh - .9, .16), winTop), along, 2.2, FLOOR_H / 2 + .35);
                 continue;
               }
+              if (showG && !wallUp && cw > 2.5) glintAt.push({ tref, along, out: .7, y: FLOOR_H / 2 + .3 });
               put(new THREE.Mesh(box(Math.max(.8, cw), wh, .3), style === 'night' && ((f + c + +drop) % 3) ? litMat : showG ? (cw > 2.5 ? (hw < 6 ? winShut : winDark) : glass1) : glassMat), along, .45, FLOOR_H / 2 + .3);
               if (showG && cw > 2.5) {
                 // raised white surround, and on most windows the folded accordion shutters at each side
@@ -774,6 +917,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     roofStuff.visible = cutFloor >= FLOORS;
     clip.constant = cutFloor >= FLOORS ? 1000 : cutFloor * FLOOR_H - .05;
     batchTiles();
+    ptStale = true;
     buildRigs();
     setDetail(style === 'showcase' ? trims : [], style === 'showcase' ? blades : []);
   }
@@ -893,18 +1037,19 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     shrubs.material.flatShading = !show; shrubs.material.color.set(show ? 0x365f2c : 0x4d7a3c); shrubs.material.needsUpdate = true;
     M('frond').color.set(0x3f7a35);
     sun.shadow.radius = show ? 2.2 : 1;
-    controls.autoRotate = show; controls.autoRotateSpeed = .35;
+    controls.autoRotate = show && !photoWanted(); controls.autoRotateSpeed = .35;
     Object.keys(tileMats).forEach(k => delete tileMats[k]);
     updateSun();
     applyQuality();
     rebuild();
   }
+  let sunNowDir = { x: 0, y: 1, z: 0, alt: 1 };
   function updateSun() {
     const night = style === 'night', clean = style === 'clean';
     let d;
     if (night) d = { x: -.3, y: .55, z: .2, alt: .6 };
-    else if (on('sun') && S.settings.model.sunLive) d = sunDir(new Date());
-    else { const h = S.settings.model.sunHour == null ? 14 : S.settings.model.sunHour; const dt = new Date(); dt.setHours(h, 0, 0, 0); d = sunDir(dt); }
+    else d = modelSun(); // golden hour, the real time, or the hour picked in Settings (rsun.js)
+    sunNowDir = d;
     const up = Math.max(.08, d.y);
     sun.position.set(d.x * 600, up * 600, d.z * 600);
     sun.target.position.set(0, 0, 0);
@@ -919,6 +1064,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     if (style === 'showcase') {
       const l = Math.hypot(d.x, up, d.z);
       setSky([d.x / l, up / l, d.z / l], low);
+      glintMat.uniforms.sunDir.value.set(d.x / l, up / l, d.z / l); glintMat.uniforms.tint.value.setHSL(.09, .75 * (1 - low), .62 + .3 * low);
       renderer.toneMappingExposure = .36;
       sun.intensity = 2.4 + 5.6 * low; hemi.intensity = .16; hemi.color.set(0xcfe0ff); fill.intensity = 0;
       const k = Math.min(1, low * 2.2), haze = new THREE.Color(0xf0c8a4).lerp(new THREE.Color(0xb9d2ea), k * k * (3 - 2 * k)); // warm near sunrise and sunset, blue-white by day
@@ -934,7 +1080,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       waterUni.deep.value.set(night ? 0x0b2238 : 0x1f6f99); waterUni.shallow.value.set(night ? 0x1d3d5a : 0x3fa3c4);
     }
   }
-  setInterval(() => { if (on('sun') && S.settings.model.sunLive && style !== 'night') updateSun(); }, 60000);
+  setInterval(() => { if (on('sun') && S.settings.model.sunLive && style !== 'night' && !goldMode()) { updateSun(); facadeSun(); } }, 60000);
 
   // ---------- picking ----------
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
@@ -976,8 +1122,119 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     renderer.setSize(w, h, false);
     renderer.domElement.style.width = w + 'px'; renderer.domElement.style.height = h + 'px';
     camera.aspect = w / h; camera.updateProjectionMatrix();
+    glintMat.uniforms.scale.value = renderer.getPixelRatio();
+    if (photo) photo.setScale(Math.min(1, 1 / renderer.getPixelRatio()));
   }
   const ro = new ResizeObserver(resize); ro.observe(host);
+
+  // ---------- fg-48: photo mode for the whole building (Settings > Building model; off unless switched on; Showcase look) ----------
+  const note = document.createElement('div'); note.className = 'uv-note'; host.appendChild(note);
+  const say = t => { if (note.textContent !== t) note.textContent = t; };
+  let photo = null, bPhoto = 'off', ptStale = true, photoErr = '', photoEnv = null, photoEnvKey = '';
+  const SHOW = 6;
+  function photoWanted() { return !!(S.settings.model || {}).photoBld && style === 'showcase' && !setupMode && !stageMode && !photoErr && !glLost; }
+  const photoOff = why => { photoErr = why; bPhoto = 'off'; say(''); import('./state.js').then(m => m.logEvent('model', 'building photo mode stopped: ' + why)); };
+  /** An instanced mesh as one plain mesh (the path tracer doesn't know instances). */
+  function expand(im) {
+    const g = im.geometry.index ? im.geometry.toNonIndexed() : im.geometry, P = g.attributes.position, N = g.attributes.normal, U = g.attributes.uv, n = P.count, c = im.count;
+    const pos = new Float32Array(n * c * 3), nor = new Float32Array(n * c * 3), uv = new Float32Array(n * c * 2), mx = new THREE.Matrix4(), nm = new THREE.Matrix3(), v = new THREE.Vector3();
+    for (let i = 0; i < c; i++) {
+      im.getMatrixAt(i, mx); nm.getNormalMatrix(mx);
+      for (let k = 0; k < n; k++) {
+        v.fromBufferAttribute(P, k).applyMatrix4(mx); pos.set([v.x, v.y, v.z], (i * n + k) * 3);
+        if (N) { v.fromBufferAttribute(N, k).applyMatrix3(nm).normalize(); nor.set([v.x, v.y, v.z], (i * n + k) * 3); }
+        if (U) { uv[(i * n + k) * 2] = U.getX(k); uv[(i * n + k) * 2 + 1] = U.getY(k); }
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const m = new THREE.Mesh(geo, im.material); im.updateWorldMatrix(true, false); m.matrixAutoUpdate = false; m.matrix.copy(im.matrixWorld);
+    return m;
+  }
+  /** A mesh with several materials as one mesh per material. */
+  function split(o) {
+    const g = o.geometry, out = [];
+    o.updateWorldMatrix(true, false);
+    o.material.forEach((mat, k) => {
+      const idx = [];
+      g.groups.forEach(gr => { if (gr.materialIndex !== k) return; for (let i = gr.start; i < gr.start + gr.count; i++) idx.push(g.index ? g.index.getX(i) : i); });
+      if (!idx.length || !mat || !mat.isMeshStandardMaterial) return;
+      const ng = new THREE.BufferGeometry();
+      ['position', 'normal', 'uv'].forEach(a => { if (g.attributes[a]) ng.setAttribute(a, g.attributes[a].clone()); });
+      ng.setIndex(idx);
+      const m = new THREE.Mesh(ng, mat); m.matrixAutoUpdate = false; m.matrix.copy(o.matrixWorld); out.push(m);
+    });
+    return out;
+  }
+  /** The traced copy of the scene: the sky (with the sun as a disc in it) is the only light; what the tracer can't read is left out. */
+  function tracePrep() {
+    const hidden = [], temps = [], hide = o => { if (o.visible) { o.visible = false; hidden.push(o); } };
+    const shown = o => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+    scene.traverse(o => {
+      if (!o.isMesh || !shown(o)) return;
+      const m = [].concat(o.material)[0];
+      if (o.isInstancedMesh) { if (m && m.isMeshStandardMaterial && o.count > 0) temps.push(expand(o)); hidden.push(o); return; }
+      if (Array.isArray(o.material)) { temps.push(...split(o)); hidden.push(o); return; } // one material a mesh: 0.0.23 miscounts the others otherwise
+      if (!m || m.isShaderMaterial || m === shadeMat || m === sideShade || o === foot || o === sky || o === sky2) hidden.push(o);
+    });
+    hidden.forEach(o => { o.visible = false; });
+    [sun, hemi, fill].forEach(hide);
+    temps.forEach(t => scene.add(t));
+    const env = scene.environment, bg = scene.background;
+    scene.environment = photoEnv; scene.background = photoEnv;
+    try { photo.prepare(scene, camera); } finally {
+      scene.environment = env; scene.background = bg;
+      temps.forEach(t => { scene.remove(t); t.geometry.dispose(); });
+      hidden.forEach(o => { o.visible = true; });
+    }
+    ptStale = false;
+  }
+  async function photoStart() {
+    bPhoto = 'loading'; say('Photo mode: getting ready…');
+    try {
+      if (!photo) { const { createPhoto } = await import('./rphoto.js'); photo = await createPhoto(renderer, { kind: 'building', scale: Math.min(1, 1 / renderer.getPixelRatio()), textureSize: 512, bounces: 4 }); }
+      const d = fSun(), l = Math.hypot(d.x, Math.max(.08, d.y), d.z), a = sunAngles(d.x / l, Math.max(.08, d.y) / l, d.z / l, 2), key = a.elev + '_' + a.azim;
+      if (key !== photoEnvKey) {
+        const { skyPicture } = await import('./rbaker.js');
+        const pic = await skyPicture(a);
+        if (photoEnv) photoEnv.dispose();
+        photoEnv = withSun(makeSky(a), pic.data, pic.w, pic.h); photoEnvKey = key; ptStale = true;
+      }
+      bPhoto = 'ready';
+    } catch (e) { photoOff(e.message); }
+  }
+  let photoShown = 0;
+  function photoLeave() { if (bPhoto === 'on') { bPhoto = 'ready'; photoShown = 0; say(''); } }
+  /** Draws what the tracer can't (unit labels, repair numbers) on top of its picture. */
+  function drawOver() {
+    const keep = [labels, repMarks, pins].filter(g => g.visible && g.children.length); if (!keep.length) return;
+    const vis = scene.children.map(c => c.visible), bg = scene.background, fog = scene.fog, ac = renderer.autoClear;
+    scene.children.forEach(c => { c.visible = keep.includes(c); }); scene.background = null; scene.fog = null;
+    renderer.autoClear = false; renderer.clearDepth(); renderer.render(scene, camera); renderer.autoClear = ac;
+    scene.children.forEach((c, i) => { c.visible = vis[i]; }); scene.background = bg; scene.fog = fog;
+  }
+  const photoDraw = () => { const ex = renderer.toneMappingExposure; renderer.toneMappingExposure = PHOTO_EXPOSURE; photo.draw(); renderer.toneMappingExposure = ex; drawOver(); };
+  const PHOTO_EXPOSURE = .5;
+  /** One frame's worth of photo mode. True = the traced picture is on the screen, don't draw the fast one. */
+  function photoStep(now) {
+    if (!photoWanted() || fly || controls.autoRotate || now - lastPoke < 1000) { photoLeave(); if (bPhoto === 'loading' && !photoWanted()) say(''); return false; }
+    try {
+      if (bPhoto === 'off') { photoStart(); return false; }
+      if (bPhoto === 'ready') {
+        if (facadeSunKeyPhoto() !== photoEnvKey) { bPhoto = 'off'; return false; }
+        if (ptStale) { say('Photo mode: getting ready…'); tracePrep(); } else photo.moved();
+        bPhoto = 'on'; photoShown = 0;
+      }
+      if (bPhoto !== 'on') return false;
+      if (photo.samples < photo.maxSamples) {
+        const sm = photo.step();
+        if (sm >= SHOW) { photoDraw(); photoShown = sm; say('Photo mode · ' + Math.floor(sm) + ' passes'); }
+        else say('Photo mode: first passes… ' + Math.floor(sm) + ' of ' + SHOW);
+      }
+      return photoShown >= SHOW;
+    } catch (e) { photoOff(e.message); return false; }
+  }
+  const facadeSunKeyPhoto = () => { const d = fSun(), l = Math.hypot(d.x, Math.max(.08, d.y), d.z), a = sunAngles(d.x / l, Math.max(.08, d.y) / l, d.z / l, 2); return a.elev + '_' + a.azim; };
   let lastPoke = performance.now();
   const poke = () => { lastPoke = performance.now(); };
   // the controls report tiny changes even at rest, so "moving" is judged from where the camera actually is (see loop)
@@ -999,11 +1256,11 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     const now = performance.now(), dt = now - lastT; lastT = now;
     const idle = now - lastPoke > 4000;
     // idle and nothing moving: a few frames a second is plenty
-    if (idle && level < 2 && frames % 6) { frames++; return; }
+    if (idle && level < 2 && frames % 6 && bPhoto !== 'on') { frames++; return; }
     const still = now - lastPoke > 700 && !fly && !controls.autoRotate;
     if (still && !sharp && basePR() < (window.devicePixelRatio || 1)) { sharp = sharpFresh = true; renderer.setPixelRatio(window.devicePixelRatio || 1); resize(); }
     else if (!still && sharp) { sharp = false; renderer.setPixelRatio(basePR()); resize(); }
-    if (sharp && !sharpFresh && frames % 12) { frames++; return; } // the still picture only needs the water to move now and then
+    if (sharp && !sharpFresh && frames % 12 && bPhoto !== 'on') { frames++; return; } // the still picture only needs the water to move now and then
     if (fly) {
       const k = Math.min(1, (now - fly.t0) / fly.ms), e = k < .5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
       controls.target.lerpVectors(fly.fromT, fly.toT, e); camera.position.lerpVectors(fly.fromP, fly.toP, e);
@@ -1014,7 +1271,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       const t = clock.getElapsedTime();
       waveN.offset.set(t * .012, t * .02); waveN2.offset.set(-t * .008, t * .011);
       // the slow turn stops when you take hold and comes back after a quiet while
-      if (!controls.autoRotate && now - lastTouch > 12000 && !selected) controls.autoRotate = true;
+      if (!controls.autoRotate && now - lastTouch > 12000 && !selected && !photoWanted()) controls.autoRotate = true;
       if (controls.autoRotate) poke();
     }
     controls.update();
@@ -1022,6 +1279,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
       camLast.copy(camera.position); camQ.copy(camera.quaternion); poke();
     }
     if (repBadges.length) sizeBadges();
+    if (photoStep(now)) { frames++; return; } // photo mode has the picture
     renderer.render(scene, camera);
     frames++; sharpFresh = false;
     if (autoQ && !idle && !sharp) {
@@ -1059,7 +1317,7 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
     setReplay(ms) { replayAt = ms; rebuild(); poke(); },
     setStageFilter(i) { repStage = i; rebuild(); poke(); },
     setWind(w) { wind = w; buildWind(); poke(); },
-    sunNow() { updateSun(); poke(); },
+    sunNow() { updateSun(); facadeSun(); ptStale = true; poke(); },
     /**
      * Tablet test: how long one frame of the model takes with each look and quality, from far and from close. After each
      * frame one pixel is read back, so the time includes the graphics chip finishing its work. Puts everything back after.
@@ -1105,6 +1363,110 @@ export function createBuilding(host, { onPick, onDrop, onStage, onRepair }) {
         renderer.shadowMap.autoUpdate = true; benching = false;
         style = keep.style; level = keep.level; autoQ = keep.autoQ; applyStyle();
         camera.position.copy(keep.p); controls.target.copy(keep.t); controls.autoRotate = keep.rot; poke();
+      }
+      return out;
+    },
+    /** The settings changed (photo mode switch, sun). */
+    settingsChanged() { updateSun(); facadeSun(); if (style === 'showcase') controls.autoRotate = !photoWanted() && !selected; ptStale = true; lastPoke = performance.now() - 300; },
+    /** For tests: the baked facade light and photo mode. */
+    realismInfo: () => ({ facade: { on: facade.on, ms: facade.ms, kinds: facade.recs.size, corners: [...facade.recs.values()].reduce((a, r) => a + r.samples.length / 6, 0), sunKey: facade.sunKey, err: facade.err || '' }, glints: glintAt.length, photo: bPhoto, photoErr, samples: photo ? photo.samples : 0, tiles: photo ? photo.tiles : 0 }),
+    /**
+     * Tablet test, fg-48: the numbers behind the realism choices. Measures only; puts everything back.
+     * facade bake time; a full-screen bloom at full / half / quarter size and an ambient-occlusion pass (each against drawing straight
+     * to the screen); how the frame time grows with triangles at a fixed number of draw calls, and with draw calls at fixed triangles;
+     * photo mode passes a second on the whole building.
+     */
+    async benchLimits(step) {
+      const gl = renderer.getContext(), px = new Uint8Array(4), out = {};
+      const keep = { style, level, autoQ, p: camera.position.clone(), t: controls.target.clone(), rot: controls.autoRotate };
+      const fin = () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const time = (fn, n = 8) => { for (let i = 0; i < 2; i++) { fn(); fin(); } const t0 = performance.now(); for (let i = 0; i < n; i++) { fn(); fin(); } return Math.round((performance.now() - t0) / n * 10) / 10; };
+      const pause = () => new Promise(r => setTimeout(r, 40));
+      autoQ = false; controls.autoRotate = false; benching = true;
+      const made = [];
+      try {
+        style = 'showcase'; level = 2; applyStyle();
+        camera.position.set(-128, 34, -52); controls.target.set(-60, 30, -34); controls.update(); await pause();
+        // 1. the facade light
+        step && step('facade light');
+        { const t = new Date(); t.setHours(15, 0, 0, 0); facadeTestSun = sunDir(t); }
+        while (facade.busy) await pause();
+        facade.sunKey = '?'; await facadeAsk();
+        out.facadeBake = { ms: facade.ms, kinds: facade.recs.size, corners: [...facade.recs.values()].reduce((a, r) => a + r.samples.length / 6, 0), workers: Math.max(1, Math.min(7, (navigator.hardwareConcurrency || 4) - 1)), err: facade.err || '' };
+        // 2. full-screen passes
+        step && step('bloom and shading passes');
+        const size = renderer.getDrawingBufferSize(new THREE.Vector2()), W = size.x, H = size.y;
+        const rtOpt = { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false };
+        // the screen is drawn with 4x smoothing of edges, so the off-screen picture gets the same (a second one, without, carries the depth the shading pass reads)
+        const aa = Math.min(4, gl.getParameter(gl.MAX_SAMPLES) || 0);
+        const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, samples: aa }); made.push(rt);
+        const rtD = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthTexture: new THREE.DepthTexture(W, H) }); made.push(rtD);
+        const oc = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1), quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)), qs = new THREE.Scene(); qs.add(quad); made.push(quad.geometry);
+        const vs = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+        const sm = (fs, uniforms) => { const m = new THREE.ShaderMaterial({ vertexShader: vs, fragmentShader: fs, uniforms, depthTest: false, depthWrite: false }); made.push(m); return m; };
+        const pass = (mat, target) => { quad.material = mat; renderer.setRenderTarget(target); renderer.render(qs, oc); };
+        const outTail = '\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n';
+        const copy = sm('uniform sampler2D t; varying vec2 vUv; void main(){ gl_FragColor = texture2D(t, vUv); ' + outTail + ' }', { t: { value: rt.texture } });
+        const bright = sm('uniform sampler2D t; varying vec2 vUv; void main(){ vec3 c = texture2D(t, vUv).rgb; float l = dot(c, vec3(.2126,.7152,.0722)); gl_FragColor = vec4(c * smoothstep(1.0, 1.6, l), 1.0); }', { t: { value: rt.texture } });
+        const blur = sm('uniform sampler2D t; uniform vec2 d; varying vec2 vUv; void main(){ vec3 c = texture2D(t, vUv).rgb * .227; c += (texture2D(t, vUv + d * 1.385).rgb + texture2D(t, vUv - d * 1.385).rgb) * .316; c += (texture2D(t, vUv + d * 3.231).rgb + texture2D(t, vUv - d * 3.231).rgb) * .07; c += (texture2D(t, vUv + d * 5.1).rgb + texture2D(t, vUv - d * 5.1).rgb) * .02; c += (texture2D(t, vUv + d * 7.0).rgb + texture2D(t, vUv - d * 7.0).rgb) * .005; gl_FragColor = vec4(c, 1.0); }', { t: { value: null }, d: { value: new THREE.Vector2() } });
+        const add = sm('uniform sampler2D t; uniform sampler2D b; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(t, vUv).rgb + texture2D(b, vUv).rgb * .6, 1.0); ' + outTail + ' }', { t: { value: rt.texture }, b: { value: null } });
+        const ao = sm(`uniform sampler2D dep; uniform vec2 px; uniform float near; uniform float far; varying vec2 vUv;
+          float lin(vec2 uv){ float z = texture2D(dep, uv).x * 2.0 - 1.0; return 2.0 * near * far / (far + near - z * (far - near)); }
+          void main(){ float d0 = lin(vUv), occ = 0.0; for (int i = 0; i < 12; i++) { float a = float(i) * 2.399963, r = (float(i) + 1.0) * 2.2; float d = lin(vUv + vec2(cos(a), sin(a)) * r * px); occ += clamp((d0 - d) / max(0.02 * d0, 0.05), 0.0, 1.0) * step(d0 - d, d0 * 0.08); } gl_FragColor = vec4(vec3(1.0 - occ / 12.0), 1.0); }`, { dep: { value: rtD.depthTexture }, px: { value: new THREE.Vector2(1 / W, 1 / H) }, near: { value: camera.near }, far: { value: camera.far } });
+        const mul = sm('uniform sampler2D t; uniform sampler2D b; varying vec2 vUv; void main(){ gl_FragColor = vec4(texture2D(t, vUv).rgb * texture2D(b, vUv).r, 1.0); ' + outTail + ' }', { t: { value: rtD.texture }, b: { value: null } });
+        const tm = renderer.toneMapping;
+        const sceneToRt = () => { renderer.setRenderTarget(rt); renderer.render(scene, camera); };
+        const post = [];
+        post.push({ what: 'straight to the screen (as the app does)', ms: time(() => { renderer.setRenderTarget(null); renderer.render(scene, camera); }) });
+        post.push({ what: 'through an off-screen picture, no effect', ms: time(() => { sceneToRt(); pass(copy, null); }) });
+        for (const [nm, k] of [['full size', 1], ['half size', .5], ['quarter size', .25]]) {
+          const a = new THREE.WebGLRenderTarget(Math.max(2, W * k | 0), Math.max(2, H * k | 0), rtOpt), b = new THREE.WebGLRenderTarget(Math.max(2, W * k | 0), Math.max(2, H * k | 0), rtOpt); made.push(a, b);
+          post.push({ what: 'bloom at ' + nm, ms: time(() => { sceneToRt(); pass(bright, a); blur.uniforms.t.value = a.texture; blur.uniforms.d.value.set(1 / a.width, 0); pass(blur, b); blur.uniforms.t.value = b.texture; blur.uniforms.d.value.set(0, 1 / a.height); pass(blur, a); add.uniforms.b.value = a.texture; pass(add, null); }), px: a.width + 'x' + a.height });
+        }
+        { const a = new THREE.WebGLRenderTarget(W, H, { depthBuffer: false }); made.push(a);
+          post.push({ what: 'ambient occlusion pass (12 taps, no edge smoothing)', ms: time(() => { renderer.setRenderTarget(rtD); renderer.render(scene, camera); pass(ao, a); mul.uniforms.b.value = a.texture; pass(mul, null); }), px: W + 'x' + H }); }
+        renderer.setRenderTarget(null); renderer.toneMapping = tm;
+        post.forEach(p => { p.px = p.px || W + 'x' + H; p.extraMs = Math.round((p.ms - post[0].ms) * 10) / 10; });
+        out.post = post;
+        // 3. triangles against draw calls: a lit, tiled sheet that always covers the same part of the screen
+        step && step('triangles and draw calls');
+        const sc = new THREE.Scene(); sc.background = new THREE.Color(0x8899aa); sc.add(new THREE.HemisphereLight(0xffffff, 0x556655, 1)); const dl = new THREE.DirectionalLight(0xffffff, 2); dl.position.set(3, 5, 4); sc.add(dl);
+        const cam2 = new THREE.PerspectiveCamera(38, camera.aspect, 1, 800); cam2.position.set(0, 90, 120); cam2.lookAt(0, 0, 0);
+        const smat = new THREE.MeshStandardMaterial({ color: 0xd8d4c8, roughness: .8 }); made.push(smat);
+        const sheet = (meshes, trisTotal) => {
+          const g = new THREE.Group(), cols = Math.ceil(Math.sqrt(meshes * 1.6)), rows = Math.ceil(meshes / cols), seg = Math.max(1, Math.round(Math.sqrt(trisTotal / meshes / 2)));
+          const geo = new THREE.PlaneGeometry(160 / cols, 100 / rows, seg, seg); geo.rotateX(-Math.PI / 2);
+          for (let i = 0; i < meshes; i++) { const m = new THREE.Mesh(geo, smat); m.frustumCulled = false; m.position.set((i % cols + .5) * 160 / cols - 80, 0, (Math.floor(i / cols) + .5) * 100 / rows - 50); g.add(m); }
+          sc.add(g);
+          const ms = time(() => { renderer.setRenderTarget(null); renderer.render(sc, cam2); }, 6), i = renderer.info.render;
+          const row = { ms, calls: i.calls, tris: i.triangles };
+          sc.remove(g); geo.dispose(); return row;
+        };
+        out.trisSweep = [40000, 160000, 640000, 1600000].map(t => sheet(20, t));
+        out.callsSweep = [20, 100, 400, 1200].map(n => sheet(n, 160000));
+        // 4. photo mode on the whole building
+        step && step('photo mode, whole building');
+        try {
+          const t0 = performance.now(); bPhoto = 'off'; photoErr = ''; photoEnvKey = '';
+          const { createPhoto } = await import('./rphoto.js');
+          photo = photo || await createPhoto(renderer, { kind: 'building', scale: Math.min(1, 1 / renderer.getPixelRatio()), textureSize: 512, bounces: 4 });
+          const d = fSun(), a = sunAngles(d.x, d.y, d.z, 2), { skyPicture } = await import('./rbaker.js'), pic = await skyPicture(a);
+          if (photoEnv) photoEnv.dispose(); photoEnv = withSun(makeSky(a), pic.data, pic.w, pic.h); photoEnvKey = '';
+          const t1 = performance.now(); tracePrep(); const prepMs = Math.round(performance.now() - t1);
+          const t2 = performance.now(); photo.step(); fin(); const firstMs = Math.round(performance.now() - t2);
+          const t3 = performance.now(); let n = 0;
+          while (performance.now() - t3 < 8000) { photo.step(); fin(); n++; if (n % 4 === 0) await new Promise(r => setTimeout(r, 0)); }
+          const sec = (performance.now() - t3) / 1000, k = Math.min(1, 1 / renderer.getPixelRatio());
+          out.photoBuilding = { loadMs: Math.round(t1 - t0), prepMs, firstMs, passes: Math.round(photo.samples * 100) / 100, perS: Math.round(photo.samples / sec * 100) / 100, stepMs: Math.round(sec * 1000 / Math.max(1, n)), tiles: photo.tiles, px: Math.floor(size.x * k) + 'x' + Math.floor(size.y * k) };
+        } catch (e) { out.photoBuilding = { err: e.message }; }
+        ptStale = true; bPhoto = 'off';
+      } catch (e) { out.err = e.message; } finally {
+        made.forEach(x => { try { if (x.depthTexture) x.depthTexture.dispose(); x.dispose(); } catch (e) { /* gone */ } });
+        renderer.setRenderTarget(null);
+        facadeTestSun = null; benching = false;
+        style = keep.style; level = keep.level; autoQ = keep.autoQ; applyStyle();
+        camera.position.copy(keep.p); controls.target.copy(keep.t); controls.autoRotate = keep.rot; poke();
+        facadeAsk();
       }
       return out;
     },
