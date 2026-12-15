@@ -296,6 +296,11 @@ Read this first and open only the files the task touches.
   Drop 2 photos (12/15): the window column and stair tower come out level with the balcony front, so the balcony's inner end is a
   full-height wall with a door (rmodel knee-wall loop `full`); balcony type 'WC' "West corner" (243 in outside to outside of the knee
   walls, 4-panel slider, depth 6 guessed) added once by `loadState` (`settings.westCorner`) and given to Drops 1 and 2 if they had none.
+- 12/15 "not responding" in the close-up (fg-58): the WebView draws on the app's own drawing thread, so long tracing bursts held up the
+  whole app. `rphoto.js` times each step from the frame it was drawn on (`stepAt`): over 150 ms = rest about that long before the next;
+  over 400 ms = more tiles at once (low phase too, `lowTiles`, up to 12); two steps over 2.5 s = `gaveUp[kind]` (photo mode off for that
+  view until the app restarts; close-up says so, building `photoOff`). Logs: "close-up photo: traced scene built in N ms", "first picture,
+  slowest step N ms", "stopped: ...". Quick way out for the person: Settings > Building model, photo mode in the close-up off.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

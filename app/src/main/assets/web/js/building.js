@@ -1351,8 +1351,10 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
       if (bPhoto !== 'on') return false;
       if (photo.done) { if (!doneSaid) { doneSaid = true; say('Photo mode · finished, ' + photo.maxSamples + ' passes'); plog('finished: ' + photo.maxSamples + ' passes in ' + Math.round((now - photoOnAt) / 1000) + ' s'); } }
       else {
-        photo.step(); say(photo.label);
-        if (photo.shown) { if (!photoShown) plog('first picture ' + Math.round(now - photoOnAt) + ' ms after the view came to rest'); photoDraw(); photoShown = true; }
+        photo.step();
+        if (photo.gaveUp) throw new Error('too slow on this tablet: ' + photo.gaveUp);
+        say(photo.label);
+        if (photo.shown) { if (!photoShown) plog('first picture ' + Math.round(now - photoOnAt) + ' ms after the view came to rest, slowest step ' + photo.worst + ' ms'); photoDraw(); photoShown = true; }
         else if (now - photoOnAt > 90000) throw new Error('no picture after 90 s (the tracing shaders did not finish compiling)');
         else if (now - photoOnAt > 20000 && !photoWarned) { photoWarned = true; plog('no picture yet after 20 s' + (photo.compiling ? ' (shaders still compiling)' : '')); }
       }

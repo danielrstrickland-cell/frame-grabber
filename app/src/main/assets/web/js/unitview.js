@@ -356,8 +356,8 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
   // staleHard: the change shows in the traced picture (textures, sky), so it starts again; other changes (repairs redrawn on a save)
   // wait until you move, so a save or sync in the background doesn't throw away a picture that is half done
   let staleHard = false;
-  let photo = null, photoState = 'off', ptStale = true, photoErr = '', lastMove = performance.now() - 1000, shown = false;
-  const photoCan = () => !bench && (S.settings.model || {}).photoClose !== false && !photoErr && !glLost && !!skyTex;
+  let photo = null, photoState = 'off', ptStale = true, photoErr = '', lastMove = performance.now() - 1000, shown = false, firstSaid = false;
+  const photoCan = () => !bench && (S.settings.model || {}).photoClose !== false && !photoErr && !glLost && !!skyTex && !(photo && photo.gaveUp);
   const photoWanted = () => photoCan() && (baked === 'full' || baked === 'kept' || !!bakeStats.err);
   function photoOff(why) { photoErr = why; photoState = 'off'; say(''); }
   function photoLeave() { if (photoState === 'on') { photoState = 'ready'; shown = false; dirty = 2; say(''); } }
@@ -368,10 +368,12 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
     glassMeshes.forEach(m => { const g = G[m.userData.mat]; if (g && g[1]) { swapped.push([m, m.material]); m.material = g[1]; } });
     scene.remove(sun);
     if (envSun) { scene.environment = envSun; scene.background = envSun; }
+    const t0 = performance.now();
     try { photo.prepare(scene, camera); } finally {
       swapped.forEach(([m, mat]) => { m.material = mat; }); scene.add(sun); scene.environment = null; scene.background = bg;
     }
     ptStale = staleHard = false;
+    logEvent('model', 'close-up photo: traced scene built in ' + Math.round(performance.now() - t0) + ' ms');
   }
   async function photoStart() {
     photoState = 'loading';
@@ -481,8 +483,9 @@ export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onP
       try {
         if (!photo.done) {
           photo.step();
+          if (photo.gaveUp) { logEvent('model', 'close-up photo mode stopped: ' + photo.gaveUp); photoOff(''); say('Photo mode is too slow on this tablet here · the light-baked view stays'); return; }
           say(photo.label);
-          if (photo.shown) { drawPhoto(); shown = true; return; }
+          if (photo.shown) { if (!shown && !firstSaid) { firstSaid = true; logEvent('model', 'close-up photo: first picture, slowest step ' + photo.worst + ' ms, ' + photo.tiles + ' tiles a side'); } drawPhoto(); shown = true; return; }
         } else return;
       } catch (e) { photoOff(e.message); logEvent('model', 'photo mode stopped: ' + e.message); }
     }
