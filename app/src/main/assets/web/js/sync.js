@@ -100,9 +100,13 @@ const num = x => (typeof x === 'number' && isFinite(x) ? x : (typeof x === 'stri
 /**
  * Applies a parsed measurements file {kind:'lapalma-measurements', v, at, building, drops}. Keeps it in S.measure and, for each drop with
  * a `balcony` object, makes or updates the balcony type 'M<drop>' (measured: true) in inches/12. A drop gets that type ONLY if it has no
- * assignment or its type is a guess (guess: true): what the owner set is never touched. Re-running the same file changes nothing.
+ * assignment or its type is a guess (guess: true), or it still has the auto-added "WC" West corner type at its seeded values (an edited WC
+ * is left alone and the drop counts as skipped): what the owner set is never touched. Re-running the same file changes nothing.
  * stageIn (swing stage width) is not a wall length and is never used. Returns {applied, skipped, assigned, changed}.
  */
+const WC_SEED = { id: 'WC', name: 'West corner', width: 20.25, depth: 6, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 4 }; // what loadState seeds
+/** True while the auto-added "West corner" type is exactly as seeded (nothing the owner edited). */
+const wcUntouched = t => !!t && Object.keys(t).length === Object.keys(WC_SEED).length && Object.keys(WC_SEED).every(k => t[k] === WC_SEED[k]);
 export function applyMeasure(raw) {
   const j = typeof raw === 'string' ? JSON.parse(raw) : raw;
   if (!j || j.kind !== 'lapalma-measurements' || !j.drops || typeof j.drops !== 'object') throw new Error('not a measurements file');
@@ -115,6 +119,8 @@ export function applyMeasure(raw) {
     const b = d && d.balcony; if (!b || typeof b !== 'object') return;
     const drop = String(k).trim(), id = 'M' + drop, depth = num(b.depthIn);
     if (!drop || !(depth > 0)) { skipped++; return; }
+    const wc = types.find(x => x.id === 'WC'), onWC = assign[drop] === 'WC' && !!wc;
+    if (onWC && !wcUntouched(wc)) { skipped++; return; } // West corner edited by the owner: leave the drop as it is
     let t = types.find(x => x.id === id);
     if (t && !t.measured) { skipped++; return; } // the owner has a type of this name (or edited it): hands off
     const len = num(b.lengthIn), rail = num(b.railIn) != null ? num(b.railIn) : num(bld.railIn), sl = num(b.sliders);
@@ -129,7 +135,7 @@ export function applyMeasure(raw) {
     if (t) Object.assign(t, nt); else types.push(nt);
     applied++;
     const cur = assign[drop], ct = cur && types.find(x => x.id === cur);
-    if (!cur || !ct || ct.guess) { if (cur !== id) { assign[drop] = id; assigned++; } }
+    if (!cur || !ct || ct.guess || onWC) { if (cur !== id) { assign[drop] = id; assigned++; } }
   });
   S.measure = { at: String(j.at || ''), building: bld, drops: j.drops };
   const changed = JSON.stringify([S.measure, types, assign]) !== before;
