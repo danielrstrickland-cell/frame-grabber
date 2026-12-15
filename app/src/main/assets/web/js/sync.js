@@ -1,7 +1,7 @@
 // Field app sync. The field app writes "La Palma sync <time>.json" into an "App sync" folder in the
 // Drive folder this app uploads to; or its "La Palma backup <date>.json" sits in a tablet folder.
 // This app reads the newest one, and (when switched on) writes "Frame Grabber repairs.json" back.
-import { S, save, on, queueDrive, stagesList, unitPad, dailyLines, today } from './state.js';
+import { S, save, on, queueDrive, stagesList, unitPad, dailyLines, today, logEvent } from './state.js';
 import { N } from './native.js';
 
 export const SYNC_FOLDER = 'App sync';
@@ -92,6 +92,63 @@ export async function pull() {
   }
   if (errs.length) throw new Error(errs.join(' · '));
   return null;
+}
+
+// ---------- real balcony measurements ("La Palma measurements.json", Drive App sync, read only) ----------
+const MEAS_PREFIX = 'La Palma measurements';
+const num = x => (typeof x === 'number' && isFinite(x) ? x : (typeof x === 'string' && x.trim() !== '' && isFinite(+x) ? +x : null));
+/**
+ * Applies a parsed measurements file {kind:'lapalma-measurements', v, at, building, drops}. Keeps it in S.measure and, for each drop with
+ * a `balcony` object, makes or updates the balcony type 'M<drop>' (measured: true) in inches/12. A drop gets that type ONLY if it has no
+ * assignment or its type is a guess (guess: true): what the owner set is never touched. Re-running the same file changes nothing.
+ * stageIn (swing stage width) is not a wall length and is never used. Returns {applied, skipped, assigned, changed}.
+ */
+export function applyMeasure(raw) {
+  const j = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (!j || j.kind !== 'lapalma-measurements' || !j.drops || typeof j.drops !== 'object') throw new Error('not a measurements file');
+  const types = S.settings.balconyTypes, assign = S.settings.dropBalcony;
+  const bld = j.building && typeof j.building === 'object' ? j.building : {};
+  const dflt = types.find(t => t.id === 'A') || types[0] || { width: 14, depth: 6, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 2 };
+  const before = JSON.stringify([S.measure, types, assign]);
+  let applied = 0, skipped = 0, assigned = 0;
+  Object.entries(j.drops).forEach(([k, d]) => {
+    const b = d && d.balcony; if (!b || typeof b !== 'object') return;
+    const drop = String(k).trim(), id = 'M' + drop, depth = num(b.depthIn);
+    if (!drop || !(depth > 0)) { skipped++; return; }
+    let t = types.find(x => x.id === id);
+    if (t && !t.measured) { skipped++; return; } // the owner has a type of this name (or edited it): hands off
+    const len = num(b.lengthIn), rail = num(b.railIn) != null ? num(b.railIn) : num(bld.railIn), sl = num(b.sliders);
+    const base = t || dflt;
+    const nt = {
+      id, name: 'Drop ' + drop + ' (measured)',
+      width: len > 0 ? len / 12 : base.width, depth: depth / 12,
+      rail: rail > 0 ? rail : base.rail, slab: base.slab, sideThick: base.sideThick, sides: base.sides,
+      sliders: sl != null && sl >= 0 ? sl : base.sliders, measured: true,
+    };
+    if (base.floor) nt.floor = base.floor;
+    if (t) Object.assign(t, nt); else types.push(nt);
+    applied++;
+    const cur = assign[drop], ct = cur && types.find(x => x.id === cur);
+    if (!cur || !ct || ct.guess) { if (cur !== id) { assign[drop] = id; assigned++; } }
+  });
+  S.measure = { at: String(j.at || ''), building: bld, drops: j.drops };
+  const changed = JSON.stringify([S.measure, types, assign]) !== before;
+  if (changed) save();
+  return { applied, skipped, assigned, changed, at: S.measure.at };
+}
+
+/** Reads the newest "La Palma measurements*.json" from Drive App sync (read only) and applies it. Never throws. */
+export async function pullMeasure(loud) {
+  if (!on('sync') || !S.settings.sync.read) return null;
+  const d = S.settings.drive;
+  if (!(d.root && (d.root.account || d.active))) return null;
+  try {
+    const f = await N.driveReadNewest(d.root.account || d.active, d.root.id, SYNC_FOLDER, MEAS_PREFIX);
+    if (!f || !f.text) return null;
+    const r = applyMeasure(f.text);
+    if (r.changed || loud) logEvent('sync', `measurements: ${r.applied} drops applied, ${r.skipped} skipped` + (r.assigned ? `, ${r.assigned} assigned` : ''));
+    return r;
+  } catch (e) { logEvent('sync', 'measurements: ' + (e && e.message || e)); return null; }
 }
 
 /** Repairs made or measured here, in the field app's shape, for it to pick up. */

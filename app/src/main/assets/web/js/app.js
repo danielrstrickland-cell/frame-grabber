@@ -6,7 +6,7 @@ import { newRepair, editRepair, repairRows } from './repairs.js';
 import { SURFACES } from './unitview.js';
 import { asBuilt, quantities, elevations } from './outputs.js';
 import * as planMod from './plan.js';
-import { pull, pushSoon, dailySoon, photosSoon } from './sync.js';
+import { pull, pullMeasure, pushSoon, dailySoon, photosSoon } from './sync.js';
 import { N, onNative, fileUrl, isTablet, nativeInfo, nativeHas } from './native.js';
 import { createEditor } from './editor.js';
 import { runTabletTest, testRunning, testLine, summary as testSummary } from './tabtest.js';
@@ -1278,7 +1278,7 @@ $('settings').addEventListener('click', async e => {
   if (b.id === 's-scale' || b.id === 's-scale-pdf') { try { const rel = await N.scaleCards(b.id === 's-scale'); if (b.id === 's-scale-pdf') N.openFile(rel, 'application/pdf'); } catch (x) { ui.toast('Could not make them: ' + x.message); } }
   if (b.dataset.btsave) {
     const t = S.settings.balconyTypes.find(x => x.id === b.dataset.btsave); if (!t) return;
-    Object.assign(t, readBalcony('bt-' + t.id, t)); delete t.guess;
+    Object.assign(t, readBalcony('bt-' + t.id, t)); delete t.guess; delete t.measured; // typed by you: the measurements file leaves it alone
     const nm = $('bn-' + t.id); if (nm && nm.value.trim()) t.name = nm.value.trim();
     save(); renderSettings(); if (building) building.refresh(); ui.toast(t.name + ' saved');
   }
@@ -1405,7 +1405,8 @@ async function syncNow(loud) {
     if (r) { if (loud || r.added) ui.toast(`Field app: ${r.added} new, ${r.updated} updated repairs`); ui.changed(); }
     else if (loud) ui.toast('No field app sync file found yet. Turn on "Sync to Drive" in the field app, or pick its backup folder.');
   } catch (x) { logEvent('sync', x.message); noteDriveError(x.message); if (loud) ui.toast('Sync: ' + x.message); }
-  finally { syncing = false; if (view === 'settings') renderSettings(); }
+  try { const m = await pullMeasure(loud); if (m && m.changed) { ui.changed(); if (loud) ui.toast(`Measurements: ${m.applied} balconies applied`); } } catch (x) {}
+  syncing = false; if (view === 'settings') renderSettings();
 }
 
 async function driveBrowse(path) {

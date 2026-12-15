@@ -232,7 +232,7 @@ const mock = {
   writeText(id, rel, text) { mockFiles[rel] = 'data:text/plain,' + encodeURIComponent(text); done(id, rel); },
   asBuiltPdf(id) { done(id, 'pdf/AsBuilt.pdf', 300); },
   elevationPdf(id) { done(id, 'pdf/Elevation.pdf', 300); },
-  driveReadNewest(id) { done(id, window.__mockSync || null, 200); },
+  driveReadNewest(id, email, root, folder, prefix) { done(id, /^La Palma measurements/.test(prefix || '') ? window.__mockMeasure || null : window.__mockSync || null, 200); },
   folderReadNewest(id) { done(id, window.__mockSync || null, 200); },
   makeProxy(id, uri, vid, mode) { [40, 90].forEach((p, i) => setTimeout(() => window.__nativeEvent('proxy', { id: vid, pct: p }), 300 * (i + 1))); done(id, { rel: 'demo.mp4' }, 900); },
   exportClip(id, job) { [30, 70].forEach((p, i) => setTimeout(() => window.__nativeEvent('clip', { pct: p }), 200 * (i + 1))); done(id, { rel: 'clips/' + JSON.parse(job).id + '.mp4', size: 1 }, 800); },
