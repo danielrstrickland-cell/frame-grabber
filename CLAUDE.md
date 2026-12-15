@@ -293,6 +293,9 @@ Read this first and open only the files the task touches.
   Close-up: `modelOpts(..., { sides })` -> `o.nb` ('bb' default; 'c' corner = slab ends, side wall runs back; 'w' = window column + stair
   tower; `optsKey` adds `_nb` only when not 'bb' so old bakes stay valid). Building: balcony part shifted to the corner (`bA`, `bW`;
   repairs and facade light follow; `tref.lone` = no neighbour balconies in the facade bake).
+  Drop 2 photos (12/15): the window column and stair tower come out level with the balcony front, so the balcony's inner end is a
+  full-height wall with a door (rmodel knee-wall loop `full`); balcony type 'WC' "West corner" (243 in outside to outside of the knee
+  walls, 4-panel slider, depth 6 guessed) added once by `loadState` (`settings.westCorner`) and given to Drops 1 and 2 if they had none.
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 

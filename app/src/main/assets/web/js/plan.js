@@ -33,7 +33,7 @@ export function dropSides(drop) {
  *  and the stair tower. sgn = which way +u runs seen from outside (1 = to the right). */
 export function dropLayout(drop, len, sgn) {
   const e = DROP_ENDS[drop]; if (!e) return null;
-  const c = e.corner === 'L' ? -sgn : sgn, bl = Math.round(len * .64 * 2) / 2, wl = 7, sl = Math.max(0, len - bl - wl);
+  const c = e.corner === 'L' ? -sgn : sgn, bl = Math.min(len - 4, 20.85), wl = 8, sl = Math.max(0, len - bl - wl); // balcony 243 in outside to outside (+ the gap the tiles leave)
   return { c, bal: { a: c * (len / 2 - bl / 2), w: bl }, win: { a: c * (len / 2 - bl - wl / 2), w: wl }, stair: { a: c * (len / 2 - bl - wl - sl / 2), w: sl } };
 }
 

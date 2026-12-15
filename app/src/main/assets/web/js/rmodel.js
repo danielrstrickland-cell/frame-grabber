@@ -186,17 +186,20 @@ export function buildModel(o) {
         Q(sd > 0 ? [x, -SLAB, 0] : [x, -SLAB, -24], [0, 0, sd > 0 ? -24 : 24], [0, FLOOR_H, 0], 'stucco', 2);
         return;
       }
-      // the unit's window column (one four-lite window a floor), then the stair tower standing a little proud of the wall
-      const a = sd > 0 ? W : X0, b = sd > 0 ? X1 : 0, cw = 7, wa = sd > 0 ? a : b - cw, wb = wa + cw, ww = 3.8, cx = (wa + wb) / 2, y0 = 3.5, y1 = 8.0;
+      // the unit's window column (one four-lite window a floor), its face out level with the balcony front (the Drop 2 photos), then the
+      // stair tower standing a little prouder still
+      const a = sd > 0 ? W : X0, b = sd > 0 ? X1 : 0, cw = 7, wa = sd > 0 ? a : b - cw, wb = wa + cw, ww = 3.8, cx = (wa + wb) / 2, y0 = 3.5, y1 = 8.0, ZF = Z1;
+      const nq = quads.length, np = parts.length;
       const wq = (x0, x1, ya, yb) => { if (x1 - x0 > .01 && yb - ya > .01) Q([x0, ya, 0], [x1 - x0, 0, 0], [0, yb - ya, 0], 'stucco', 3); };
       wq(wa, cx - ww / 2, -SLAB, H); wq(cx + ww / 2, wb, -SLAB, H); wq(cx - ww / 2, cx + ww / 2, -SLAB, y0); wq(cx - ww / 2, cx + ww / 2, y1, H);
       windowAt(cx, ww, y0, y1, PM, false, 3);
       room(cx - ww / 2 - 1.5, cx + ww / 2 + 1.5, false, -.67);
+      quads.slice(nq).forEach(q => { q.o.z += ZF; }); parts.slice(np).forEach(pt => pt.g.translate(0, 0, ZF));   // move it all out to the front
       const sa = sd > 0 ? wb : a, sb = sd > 0 ? b : wa, PR = .7;
       if (sb - sa > .5) {
-        Q([sa, -SLAB, PR], [sb - sa, 0, 0], [0, FLOOR_H, 0], 'stucco', 3);
+        Q([sa, -SLAB, ZF + PR], [sb - sa, 0, 0], [0, FLOOR_H, 0], 'stucco', 3);
         const ex = sd > 0 ? sa : sb;
-        Q(sd > 0 ? [ex, -SLAB, 0] : [ex, -SLAB, PR], [0, 0, sd > 0 ? PR : -PR], [0, FLOOR_H, 0], 'stucco', 3);
+        Q(sd > 0 ? [ex, -SLAB, ZF] : [ex, -SLAB, ZF + PR], [0, 0, sd > 0 ? PR : -PR], [0, FLOOR_H, 0], 'stucco', 3);
       }
     });
     // ---------- back wall with the slider opening ----------
@@ -220,13 +223,20 @@ export function buildModel(o) {
     // ---------- knee walls between units, or a side railing where there is none ----------
     [[0, t, left], [W - t, W, right]].forEach(([a, b, has], k) => {
       if (!has) { const x = k === 0 ? .08 : W - .22; railing(0, .1, D - .2, x, x + .14, true, KH); pick('railing', [k === 0 ? .15 : W - .15, 0, 0], [0, 0, D], [0, KH, 0]); return; }
-      const inner = k === 0 ? b : a, sgn = k === 0 ? 1 : -1;
-      Q(sgn > 0 ? [inner, 0, Z1] : [inner, 0, 0], [0, 0, sgn > 0 ? -Z1 : Z1], [0, KH, 0], 'stucco', 10);   // inner face
-      Q(sgn > 0 ? [a, 0, 0] : [b, 0, Z1], [0, 0, sgn > 0 ? Z1 : -Z1], [0, KH, 0], 'stucco', 3);            // outer face
-      Q([a, KH, Z1], [b - a, 0, 0], [0, 0, -Z1], 'stucco', 10);                                            // cap
-      Q([a, 0, Z1], [b - a, 0, 0], [0, KH, 0], 'stucco', 10);                                              // end face
+      const inner = k === 0 ? b : a, sgn = k === 0 ? 1 : -1, full = (k === 0 ? nbL : nbR) === 'w', WH = full ? H : KH;
+      Q(sgn > 0 ? [inner, 0, Z1] : [inner, 0, 0], [0, 0, sgn > 0 ? -Z1 : Z1], [0, WH, 0], 'stucco', 10);   // inner face
+      if (!full) {
+        Q(sgn > 0 ? [a, 0, 0] : [b, 0, Z1], [0, 0, sgn > 0 ? Z1 : -Z1], [0, KH, 0], 'stucco', 3);          // outer face
+        Q([a, KH, Z1], [b - a, 0, 0], [0, 0, -Z1], 'stucco', 10);                                          // cap
+      } else if (Z1 > 3.6) {                                                                                // fg-56: the door in the end wall (Drop 2 photo)
+        const zc = Z1 / 2, dw = Math.min(3, Z1 - 1.2), dh = Math.min(6.9, H - .8), x0 = sgn > 0 ? inner : inner - .07, x1 = x0 + .07;
+        add(PM.frame, boxGeo(x0, x1, 0, dh, zc - dw / 2, zc + dw / 2));
+        add(PM.glass, boxGeo(sgn > 0 ? x1 : x0 - .005, sgn > 0 ? x1 + .005 : x0, dh * .2, dh - .35, zc - dw / 2 + .3, zc + dw / 2 - .3));
+        add('rail', boxGeo(sgn > 0 ? x1 : x0 - .06, sgn > 0 ? x1 + .06 : x0, 3.2, 3.35, zc + dw / 2 - .55, zc + dw / 2 - .35));   // handle
+      }
+      Q([a, 0, Z1], [b - a, 0, 0], [0, WH, 0], 'stucco', 10);                                              // end face
       const s = k === 0 ? 'sideL' : 'sideR';
-      pick(s, [inner, 0, 0], [0, 0, Z1], [0, KH, 0]); pick(s, [a, KH, 0], [b - a, 0, 0], [0, 0, Z1]); pick(s, [a, 0, Z1], [b - a, 0, 0], [0, KH, 0]);
+      pick(s, [inner, 0, 0], [0, 0, Z1], [0, WH, 0]); if (!full) pick(s, [a, KH, 0], [b - a, 0, 0], [0, 0, Z1]); pick(s, [a, 0, Z1], [b - a, 0, 0], [0, WH, 0]);
     });
     // ---------- picket railings ----------
     railing(0, tL, W - tR, D - 0.22, D - 0.08, false, KH);

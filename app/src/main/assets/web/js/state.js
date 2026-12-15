@@ -90,6 +90,13 @@ export function loadState() {
         Object.values(S.videos || {}).forEach(v => { delete v.proxies; delete v.proxy; });
       }
     }
+    // fg-56: the west corner balconies (Drops 1 and 2) measured by Daniel, 243 in outside to outside of the knee walls, 4-panel slider.
+    // Added once; a drop he already set keeps his choice, and if he deletes the type it stays deleted.
+    if (!S.settings.westCorner) {
+      S.settings.westCorner = 1;
+      if (!S.settings.balconyTypes.some(t => t.id === 'WC')) S.settings.balconyTypes.push({ id: 'WC', name: 'West corner', width: 20.25, depth: 6, rail: 42, slab: 8, sideThick: 6, sides: 'both', sliders: 4 });
+      ['1', '2'].forEach(d => { if (!S.settings.dropBalcony[d]) S.settings.dropBalcony[d] = 'WC'; });
+    }
   } catch (e) { console.error('state', e); }
   return S;
 }

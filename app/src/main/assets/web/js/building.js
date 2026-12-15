@@ -917,14 +917,16 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
             put(new THREE.Mesh(box(Math.max(.5, bW - 1.2), 3.1, natural ? .08 : .3), natural ? picket(bW) : tmat(col, sel)), bA, 5.35, 2.35);
             put(new THREE.Mesh(box(Math.max(.5, bW - 1.2), .4, .55), railMat), bA, 5.35, 3.95); // white top rail
             if (lay) {
-              // the unit's window column beside the balcony, then the stair tower (plain stucco standing a little proud of the wall)
-              const wa = lay.win.a, cw = Math.min(4.6, lay.win.w - 2.4), wh = FLOOR_H - 4.6;
-              if (!natural) put(new THREE.Mesh(box(lay.win.w - .4, FLOOR_H - 2.2, .3), tmat(col, sel)), wa, .2, FLOOR_H / 2);
-              if (wallUp) put(new THREE.Mesh(box(cw + 1.4, wh + 1.4, .2), plyMat), wa, .72, FLOOR_H / 2 + .3, true);
-              if (showG && !wallUp) glintAt.push({ tref, along: wa, out: .7, y: FLOOR_H / 2 + .3 });
-              put(new THREE.Mesh(box(cw, wh, .3), style === 'night' && ((f + +drop) % 3) ? litMat : showG ? ((hash % 10) < 6 ? winShut : winDark) : glassMat), wa, .45, FLOOR_H / 2 + .3);
-              if (showG) inst(trims, wa, .27, FLOOR_H / 2 + .3, cw + 1.2, wh + 1.2, .54);
-              if (lay.stair.w > .5) put(new THREE.Mesh(box(lay.stair.w, FLOOR_H, .7), slabMat), lay.stair.a, .35, FLOOR_H / 2, true);
+              // the unit's window column beside the balcony, its face out level with the balcony front (Drop 2 photos), then the stair
+              // tower standing a little prouder still
+              const wa = lay.win.a, cw = Math.min(4.6, lay.win.w - 2.4), wh = FLOOR_H - 4.6, F = 5.5;
+              put(new THREE.Mesh(box(lay.win.w, FLOOR_H, F), slabMat), wa, F / 2, FLOOR_H / 2, true);
+              if (!natural) put(new THREE.Mesh(box(lay.win.w - .4, FLOOR_H - 2.2, .3), tmat(col, sel)), wa, F + .2, FLOOR_H / 2);
+              if (wallUp) put(new THREE.Mesh(box(cw + 1.4, wh + 1.4, .2), plyMat), wa, F + .72, FLOOR_H / 2 + .3, true);
+              if (showG && !wallUp) glintAt.push({ tref, along: wa, out: F + .7, y: FLOOR_H / 2 + .3 });
+              put(new THREE.Mesh(box(cw, wh, .3), style === 'night' && ((f + +drop) % 3) ? litMat : showG ? ((hash % 10) < 6 ? winShut : winDark) : glassMat), wa, F + .45, FLOOR_H / 2 + .3);
+              if (showG) inst(trims, wa, F + .27, FLOOR_H / 2 + .3, cw + 1.2, wh + 1.2, .54);
+              if (lay.stair.w > .5) put(new THREE.Mesh(box(lay.stair.w, FLOOR_H, F + .7), slabMat), lay.stair.a, (F + .7) / 2, FLOOR_H / 2, true);
             }
           } else {
             if (!natural) put(new THREE.Mesh(box(Math.max(.5, w), FLOOR_H - 2.2, .3), tmat(col, sel)), 0, .2, FLOOR_H / 2);
