@@ -1,7 +1,7 @@
 // fg-48 realism: the close-up of one unit, to scale in feet, modelled from the job photos (D6 / 6B, Unit 406, Unit 210):
 // recessed balcony between knee walls, dark bronze sliders (heavy frames = impact, slim = non-impact), accordion storm
 // shutter stacks only where the unit has them, white picket railing, tile or coated or bare deck, white sand-finish stucco,
-// slab bands with a drip edge, neighbours either side, floors above and below. Window units: four-lite windows in a deep
+// slab bands with a drip edge, neighbours either side (or, fg-56, the building's corner or a wall with windows), floors above and below. Window units: four-lite windows in a deep
 // reveal with a raised white surround.
 // Local space (same as the old close-up): x along the wall from the left end, y up from the floor, z out from the wall.
 // No DOM in here: the page and the bake workers both build the same model from the same options.
@@ -29,7 +29,7 @@ const r2 = v => Math.round(v * 100) / 100;
  * The options the model is built from. `d` = dims() of the balcony type; the rest comes from the unit.
  * Everything is rounded so the same balcony always gives the same key (the baked light is kept per key).
  */
-export function modelOpts(d, { imp, shut, ply, deck, film, floor, floors } = {}) {
+export function modelOpts(d, { imp, shut, ply, deck, film, floor, floors, sides } = {}) {
   const f = Math.max(1, +floor || 2), top = Math.max(f, +floors || 6);
   return {
     b: d.balcony ? 1 : 0, W: r2(Math.max(6, Math.min(40, d.W))), D: d.balcony ? r2(Math.max(3, Math.min(14, d.D))) : 0,
@@ -37,9 +37,11 @@ export function modelOpts(d, { imp, shut, ply, deck, film, floor, floors } = {})
     t: d.balcony ? r2(Math.max(.25, Math.min(1.2, d.t || .5))) : 0, sides: d.balcony ? d.sides || 'both' : 'none', n: Math.max(1, Math.min(6, Math.round(d.sliders || 2))),
     imp: imp === 'impact' ? 'i' : imp === 'non' ? 'n' : 'm', shut: shut ? 1 : 0, ply: ply ? 1 : 0, film: film ? 1 : 0,
     deck: deck === 'coated' || deck === 'concrete' ? deck : 'tile', below: Math.min(3, f - 1), above: f < top ? 1 : 0,
+    // fg-56: what is beside the balcony, left and right as seen from outside: b = another balcony, c = the building's corner, w = wall with windows
+    nb: sides ? sides.map(x => x === 'corner' ? 'c' : x === 'win' ? 'w' : 'b').join('') : 'bb',
   };
 }
-export const optsKey = o => ['b', 'W', 'D', 'rail', 'slab', 't', 'sides', 'n', 'imp', 'shut', 'ply', 'film', 'deck', 'below', 'above'].map(k => o[k]).join('_');
+export const optsKey = o => ['b', 'W', 'D', 'rail', 'slab', 't', 'sides', 'n', 'imp', 'shut', 'ply', 'film', 'deck', 'below', 'above'].map(k => o[k]).join('_') + (o.nb && o.nb !== 'bb' ? '_' + o.nb : '');
 
 /** A flat rectangle: corner o, edge vectors u and v (feet). Normal = u x v. `bake` = light texels per foot (0 = none). */
 function quad(o, u, v, mat, bake) {
@@ -164,22 +166,45 @@ export function buildModel(o) {
     const Z1 = D + 0.1, KH = o.rail, t = o.t;
     const left = o.sides === 'both' || o.sides === 'left', right = o.sides === 'both' || o.sides === 'right';
     const tL = left ? t : 0, tR = right ? t : 0;
+    const nbL = (o.nb || 'bb')[0], nbR = (o.nb || 'bb')[1], SX0 = nbL === 'b' ? X0 : 0, SX1 = nbR === 'b' ? X1 : W; // the slab runs on only where balconies do
     // ---------- this floor's slab band ----------
     Q([tL, 0, Z1], [W - tL - tR, 0, 0], [0, 0, -Z1], o.deck, 12);                     // balcony floor
-    Q([X0, 0, Z1], [tL - X0, 0, 0], [0, 0, -Z1], 'tile', 3);                          // neighbours' floors
-    Q([W - tR, 0, Z1], [X1 - W + tR, 0, 0], [0, 0, -Z1], 'tile', 3);
-    Q([X0, -SLAB, Z1], [X1 - X0, 0, 0], [0, SLAB, 0], 'stucco', 6);                   // slab edge
-    Q([X0, -SLAB, 0], [X1 - X0, 0, 0], [0, 0, Z1], 'stucco', 2);                      // underside (the soffit of the balcony below)
+    if (nbL === 'b') Q([X0, 0, Z1], [tL - X0, 0, 0], [0, 0, -Z1], 'tile', 3);         // neighbours' floors
+    if (nbR === 'b') Q([W - tR, 0, Z1], [X1 - W + tR, 0, 0], [0, 0, -Z1], 'tile', 3);
+    Q([SX0, -SLAB, Z1], [SX1 - SX0, 0, 0], [0, SLAB, 0], 'stucco', 6);                // slab edge
+    Q([SX0, -SLAB, 0], [SX1 - SX0, 0, 0], [0, 0, Z1], 'stucco', 2);                   // underside (the soffit of the balcony below)
     // ---------- the slab above: soffit, drip edge, edge face, next floor ----------
-    Q([X0, H, 0], [X1 - X0, 0, 0], [0, 0, Z1], 'stucco', 8);
-    Q([X0, H, Z1], [X1 - X0, 0, 0], [0, SLAB, 0], 'stucco', 6);
-    Q([X0, H + SLAB, Z1], [X1 - X0, 0, 0], [0, 0, -Z1], o.above ? 'tile' : 'stucco', 2);
-    add('stucco', boxGeo(X0, X1, H - 0.07, H, D - 0.45, D - 0.38));
+    Q([SX0, H, 0], [SX1 - SX0, 0, 0], [0, 0, Z1], 'stucco', 8);
+    Q([SX0, H, Z1], [SX1 - SX0, 0, 0], [0, SLAB, 0], 'stucco', 6);
+    Q([SX0, H + SLAB, Z1], [SX1 - SX0, 0, 0], [0, 0, -Z1], o.above ? 'tile' : 'stucco', 2);
+    add('stucco', boxGeo(SX0, SX1, H - 0.07, H, D - 0.45, D - 0.38));
+    // where the slab stops (a corner, or a wall with windows): its end faces, then what stands beside the balcony
+    [[nbL, 0, -1], [nbR, W, 1]].forEach(([nb, x, sd]) => {
+      if (nb === 'b') return;
+      [-SLAB, H].forEach(y => Q(sd > 0 ? [x, y, Z1] : [x, y, 0], [0, 0, sd > 0 ? -Z1 : Z1], [0, SLAB, 0], 'stucco', 4));
+      if (nb === 'c') {   // the building turns the corner here: its side wall runs back from the balcony
+        Q(sd > 0 ? [x, -SLAB, 0] : [x, -SLAB, -24], [0, 0, sd > 0 ? -24 : 24], [0, FLOOR_H, 0], 'stucco', 2);
+        return;
+      }
+      // the unit's window column (one four-lite window a floor), then the stair tower standing a little proud of the wall
+      const a = sd > 0 ? W : X0, b = sd > 0 ? X1 : 0, cw = 7, wa = sd > 0 ? a : b - cw, wb = wa + cw, ww = 3.8, cx = (wa + wb) / 2, y0 = 3.5, y1 = 8.0;
+      const wq = (x0, x1, ya, yb) => { if (x1 - x0 > .01 && yb - ya > .01) Q([x0, ya, 0], [x1 - x0, 0, 0], [0, yb - ya, 0], 'stucco', 3); };
+      wq(wa, cx - ww / 2, -SLAB, H); wq(cx + ww / 2, wb, -SLAB, H); wq(cx - ww / 2, cx + ww / 2, -SLAB, y0); wq(cx - ww / 2, cx + ww / 2, y1, H);
+      windowAt(cx, ww, y0, y1, PM, false, 3);
+      room(cx - ww / 2 - 1.5, cx + ww / 2 + 1.5, false, -.67);
+      const sa = sd > 0 ? wb : a, sb = sd > 0 ? b : wa, PR = .7;
+      if (sb - sa > .5) {
+        Q([sa, -SLAB, PR], [sb - sa, 0, 0], [0, FLOOR_H, 0], 'stucco', 3);
+        const ex = sd > 0 ? sa : sb;
+        Q(sd > 0 ? [ex, -SLAB, 0] : [ex, -SLAB, PR], [0, 0, sd > 0 ? PR : -PR], [0, FLOOR_H, 0], 'stucco', 3);
+      }
+    });
     // ---------- back wall with the slider opening ----------
     const n = o.n, ow = Math.max(4, Math.min(W - 3.7, n * 4.0)), oc = W / 2 - (W - ow > 3.6 ? .25 : 0), OX0 = oc - ow / 2, OX1 = oc + ow / 2, OH = Math.min(7.4, H - 1.2);
     const wall = (x0, x1, y0, y1, bake) => { if (x1 - x0 > .01 && y1 - y0 > .01) Q([x0, y0, 0], [x1 - x0, 0, 0], [0, y1 - y0, 0], 'stucco', bake); };
     wall(0, OX0, 0, H, 10); wall(OX1, W, 0, H, 10); wall(OX0, OX1, OH, H, 10);
-    [[X0, 0], [W, X1]].forEach(([a, b]) => {
+    [[X0, 0, nbL], [W, X1, nbR]].forEach(([a, b, nb]) => {
+      if (nb !== 'b') return;
       const c = (a + b) / 2, nw = 6.4;
       wall(a, c - nw / 2, 0, H, 3); wall(c + nw / 2, b, 0, H, 3); wall(c - nw / 2, c + nw / 2, OH, H, 3);
       slider(c - nw / 2, c + nw / 2, OH, 2, PM, false);
@@ -204,8 +229,10 @@ export function buildModel(o) {
       pick(s, [inner, 0, 0], [0, 0, Z1], [0, KH, 0]); pick(s, [a, KH, 0], [b - a, 0, 0], [0, 0, Z1]); pick(s, [a, 0, Z1], [b - a, 0, 0], [0, KH, 0]);
     });
     // ---------- picket railings ----------
-    railing(0, tL, W - tR, D - 0.22, D - 0.08, false, KH); railing(0, X0, 0, D - 0.22, D - 0.08, false, KH); railing(0, W, X1, D - 0.22, D - 0.08, false, KH);
-    if (o.above) railing(H + SLAB, X0, X1, D - 0.22, D - 0.08, false, KH);
+    railing(0, tL, W - tR, D - 0.22, D - 0.08, false, KH);
+    if (nbL === 'b') railing(0, X0, 0, D - 0.22, D - 0.08, false, KH);
+    if (nbR === 'b') railing(0, W, X1, D - 0.22, D - 0.08, false, KH);
+    if (o.above) railing(H + SLAB, nbL === 'b' ? X0 : tL, nbR === 'b' ? X1 : W - tR, D - 0.22, D - 0.08, false, KH);
     // ---------- what a tap can land on ----------
     pick('floor', [tL, 0, 0], [W - tL - tR, 0, 0], [0, 0, Z1]);
     pick('soffit', [0, H, 0], [W, 0, 0], [0, 0, Z1], true);

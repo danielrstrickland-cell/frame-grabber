@@ -7,7 +7,7 @@
 import * as THREE from '../vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { S, repairsFor, repairColor, FLOORS, openingsFor, logEvent, floorOf, stageIdx } from './state.js';
-import { FLOOR_H } from './plan.js';
+import { FLOOR_H, dropSides } from './plan.js';
 import { buildModel, modelOpts, layout, partSets, quadOver, SEE_THROUGH } from './rmodel.js';
 import { makeSky, skyTexture, withSun, sunAngles, GOLDEN } from './rsky.js';
 import { bakeUnit, skyPicture, bakeKey, loadBake, saveBake, stopBakes, cores } from './rbaker.js';
@@ -67,7 +67,7 @@ async function textures(deck) {
 export function createUnitView(host, { unit, drop, balcony, unitWidth, wall, onPick, bench, noKeep }) {
   const d = dims(balcony, unitWidth);
   const look = unitLook(unit, drop, balcony);
-  const opts = modelOpts(d, { imp: look.imp, shut: look.shut, ply: look.ply, film: filmOn(drop), deck: tileOff(unit) ? 'concrete' : d.deck, floor: unit ? +floorOf(unit) || 2 : 2, floors: FLOORS });
+  const opts = modelOpts(d, { imp: look.imp, shut: look.shut, ply: look.ply, film: filmOn(drop), deck: tileOff(unit) ? 'concrete' : d.deck, floor: unit ? +floorOf(unit) || 2 : 2, floors: FLOORS, sides: d.balcony && drop != null ? dropSides(String(drop)) : null });
   const model = buildModel(opts), L = layout(model.quads), sets = partSets(model);
   const W = opts.W, D = opts.D, H = model.H, ceil = H;
   const canvas = document.createElement('canvas');

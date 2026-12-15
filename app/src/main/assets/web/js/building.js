@@ -4,7 +4,7 @@ import * as THREE from '../vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { Sky } from '../vendor/Sky.js';
 import { S, FLOORS, unitNum, unitStatus, on, repairsFor, stageIdx, stagesList, stageColor, calloutsFor, shotsFor, today, repairColor, balconyFor, dropsForUnit, codeOf, openingsFor } from './state.js';
-import { P, OUTLINE, DROPS, FLOOR_H, inside, dropWall } from './plan.js';
+import { P, OUTLINE, DROPS, FLOOR_H, inside, dropWall, dropLayout } from './plan.js';
 import { sunDir, modelSun, goldMode } from './rsun.js';
 import { sunAngles, makeSky, skyTexture, withSun } from './rsky.js';
 export { sunDir };
@@ -759,7 +759,7 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
       q([x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]); q([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
     };
     bx(0, 5, -.5, 120, 90, 1); // the building behind
-    if (t.balcony) for (let c = -1; c <= 1; c++) for (let j = -1; j <= 1; j++) {
+    if (t.balcony) for (let c = t.lone ? 0 : -1; c <= (t.lone ? 0 : 1); c++) for (let j = -1; j <= 1; j++) {
       const ox = c * (t.w + 1.2), oy = j * FLOOR_H;
       if (j === 1 && t.top) { bx(ox, oy + .35, 2.75, t.w, .7, 5.5); continue; } // the roof slab over the top floor
       bx(ox, oy + .35, 2.75, t.w, .7, 5.5); bx(ox - t.w / 2 + .3, oy + 2.45, 2.75, .6, 3.5, 5.5); bx(ox + t.w / 2 - .3, oy + 2.45, 2.75, .6, 3.5, 5.5); bx(ox, oy + 3.95, 5.35, t.w - 1.2, .4, .55);
@@ -863,8 +863,11 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
       const n = stacks.length;
       const rot = -Math.atan2(uz, ux);
       const balcony = BALCONY.has(+drop);
+      // fg-56: a balcony at a building corner with the unit's window column and the stair tower beside it (Drops 1 and 2, west wall)
+      const lay = balcony && n === 1 ? dropLayout(drop, len, ux * nz - uz * nx >= 0 ? 1 : -1) : null;
       for (let k = 0; k < n; k++) {
         const t0 = k / n, t1 = (k + 1) / n, w = len * (t1 - t0) - 1.2;
+        const bA = lay ? lay.bal.a : 0, bW = lay ? lay.bal.w - .6 : w; // where the balcony sits on the tile and how wide it is
         for (let f = 1; f <= FLOORS; f++) {
           if (f > cutFloor) continue;
           const unit = stacks[k] ? unitNum(f, stacks[k]) : null;
@@ -874,7 +877,7 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
           const cx = ax + ux * len * tc, cz = az + uz * len * tc;
           if (unit) unitSpots[unit] = unitSpots[unit] || { x: cx, z: cz, y: base + 5, nx, nz, drop };
           // fg-48: which kind of tile this is for the baked light (same kind and facing = same light, worked out once)
-          const tref = { key: (balcony ? 'b' : 'w') + (Math.round(w * 2) / 2) + '|' + Math.round(Math.atan2(nz, nx) * 12 / Math.PI) + (ux * nz - uz * nx >= 0 ? '+' : '-') + (f === FLOORS ? 't' : ''), cx, cz, base, ux, uz, nx, nz, w, balcony, top: f === FLOORS };
+          const tref = { key: (balcony ? 'b' : 'w') + (Math.round(bW * 2) / 2) + '|' + Math.round(Math.atan2(nz, nx) * 12 / Math.PI) + (ux * nz - uz * nx >= 0 ? '+' : '-') + (f === FLOORS ? 't' : '') + (lay ? 'c' + lay.c : ''), cx: cx + ux * bA, cz: cz + uz * bA, base, ux, uz, nx, nz, w: bW, balcony, top: f === FLOORS, lone: !!lay };
           const put = (m, along, out, y, shadow) => {
             m.position.set(cx + ux * along + nx * out, base + y, cz + uz * along + nz * out);
             m.rotation.y = rot; m.userData = ud; m.tref = tref; if (shadow) m.castShadow = true; tiles.add(m);
@@ -894,25 +897,35 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
           const hasShut = ops ? ops.some(o => o.shut && o.shut.st === 'in') : ((f * 5 + (+stacks[k] || 0) * 3) % 11) < 3;
           const wallUp = !!ops && ops.some(o => o.rep && (o.rep.st === 'wall' || o.rep.st === 'new'));
           if (balcony) {
-            put(new THREE.Mesh(box(Math.max(.5, w), .7, 5.5), slabMat), 0, 2.75, .35, true);
-            put(new THREE.Mesh(box(Math.max(.5, w - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : showG ? (w > 16 ? glass4 : glass2) : glassMat), 0, .25, FLOOR_H / 2);
-            if (showG && !wallUp) glintAt.push({ tref, along: 0, out: .5, y: FLOOR_H / 2 });
-            if (wallUp) put(new THREE.Mesh(box(Math.max(.5, w - 1.3), FLOOR_H - 2.6, .25), plyMat), 0, .55, FLOOR_H / 2 + .2, true); // weather wall where the sliders came out
+            put(new THREE.Mesh(box(Math.max(.5, bW), .7, 5.5), slabMat), bA, 2.75, .35, true);
+            put(new THREE.Mesh(box(Math.max(.5, bW - 1.5), FLOOR_H - 3.2, .3), style === 'night' && ((f * 7 + k * 3 + +drop) % 3) ? litMat : showG ? (bW > 16 ? glass4 : glass2) : glassMat), bA, .25, FLOOR_H / 2);
+            if (showG && !wallUp) glintAt.push({ tref, along: bA, out: .5, y: FLOOR_H / 2 });
+            if (wallUp) put(new THREE.Mesh(box(Math.max(.5, bW - 1.3), FLOOR_H - 2.6, .25), plyMat), bA, .55, FLOOR_H / 2 + .2, true); // weather wall where the sliders came out
             // side knee walls and the front railing in the unit's colour
             if (showG) {
               // the slab above keeps the top of the opening in shade; the side walls a little too
-              const sh = new THREE.Mesh(plane(Math.max(.5, w - 1.3), FLOOR_H * .62), shadeMat); put(sh, 0, .46, FLOOR_H - FLOOR_H * .31 - .35);
-              const fl = new THREE.Mesh(plane(Math.max(.5, w - 1.3), 3.4), sideShade); fl.rotation.x = -Math.PI / 2; put(fl, 0, 1.9, .72); fl.rotation.set(-Math.PI / 2, 0, -rot);
+              const sh = new THREE.Mesh(plane(Math.max(.5, bW - 1.3), FLOOR_H * .62), shadeMat); put(sh, bA, .46, FLOOR_H - FLOOR_H * .31 - .35);
+              const fl = new THREE.Mesh(plane(Math.max(.5, bW - 1.3), 3.4), sideShade); fl.rotation.x = -Math.PI / 2; put(fl, bA, 1.9, .72); fl.rotation.set(-Math.PI / 2, 0, -rot);
             }
-            if (showG && hasShut && w > 6) {
+            if (showG && hasShut && bW > 6) {
               // accordion storm shutters at the balcony edge: stacked at one side, or drawn part of the way across
-              const cover = [.1, .34, .1, .55][hash % 4], from = hash % 2 ? -1 : 1, nB = Math.round(cover * (w - 1.6) / .36);
-              for (let b = 0; b < nB; b++) inst(blades, from * ((w - 1.6) / 2 - .2 - b * .36), 4.75, FLOOR_H / 2 + .25, .46, FLOOR_H - 1.3, .05, b % 2 ? .62 : -.62);
+              const cover = [.1, .34, .1, .55][hash % 4], from = hash % 2 ? -1 : 1, nB = Math.round(cover * (bW - 1.6) / .36);
+              for (let b = 0; b < nB; b++) inst(blades, bA + from * ((bW - 1.6) / 2 - .2 - b * .36), 4.75, FLOOR_H / 2 + .25, .46, FLOOR_H - 1.3, .05, b % 2 ? .62 : -.62);
             }
-            put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), -w / 2 + .3, 2.75, 2.45, true);
-            put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), w / 2 - .3, 2.75, 2.45, true);
-            put(new THREE.Mesh(box(Math.max(.5, w - 1.2), 3.1, natural ? .08 : .3), natural ? picket(w) : tmat(col, sel)), 0, 5.35, 2.35);
-            put(new THREE.Mesh(box(Math.max(.5, w - 1.2), .4, .55), railMat), 0, 5.35, 3.95); // white top rail
+            put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), bA - bW / 2 + .3, 2.75, 2.45, true);
+            put(new THREE.Mesh(box(.6, 3.5, 5.5), slabMat), bA + bW / 2 - .3, 2.75, 2.45, true);
+            put(new THREE.Mesh(box(Math.max(.5, bW - 1.2), 3.1, natural ? .08 : .3), natural ? picket(bW) : tmat(col, sel)), bA, 5.35, 2.35);
+            put(new THREE.Mesh(box(Math.max(.5, bW - 1.2), .4, .55), railMat), bA, 5.35, 3.95); // white top rail
+            if (lay) {
+              // the unit's window column beside the balcony, then the stair tower (plain stucco standing a little proud of the wall)
+              const wa = lay.win.a, cw = Math.min(4.6, lay.win.w - 2.4), wh = FLOOR_H - 4.6;
+              if (!natural) put(new THREE.Mesh(box(lay.win.w - .4, FLOOR_H - 2.2, .3), tmat(col, sel)), wa, .2, FLOOR_H / 2);
+              if (wallUp) put(new THREE.Mesh(box(cw + 1.4, wh + 1.4, .2), plyMat), wa, .72, FLOOR_H / 2 + .3, true);
+              if (showG && !wallUp) glintAt.push({ tref, along: wa, out: .7, y: FLOOR_H / 2 + .3 });
+              put(new THREE.Mesh(box(cw, wh, .3), style === 'night' && ((f + +drop) % 3) ? litMat : showG ? ((hash % 10) < 6 ? winShut : winDark) : glassMat), wa, .45, FLOOR_H / 2 + .3);
+              if (showG) inst(trims, wa, .27, FLOOR_H / 2 + .3, cw + 1.2, wh + 1.2, .54);
+              if (lay.stair.w > .5) put(new THREE.Mesh(box(lay.stair.w, FLOOR_H, .7), slabMat), lay.stair.a, .35, FLOOR_H / 2, true);
+            }
           } else {
             if (!natural) put(new THREE.Mesh(box(Math.max(.5, w), FLOOR_H - 2.2, .3), tmat(col, sel)), 0, .2, FLOOR_H / 2);
             const cols = w > 14 ? 2 : 1, cw = Math.min(5.5, (w - 2) / cols - 1.2);
@@ -939,7 +952,7 @@ void RE_Direct_Matte( const in IncidentLight directLight, const in vec3 geometry
             const mine = repairsFor(unit).filter(r => !drawnRep.has(r.id) && stageAt(r) > -2 && (repStage == null || stageAt(r) === repStage) && (String(r.drop || '') === String(drop) || !dropsForUnit(unit).map(String).includes(String(r.drop || ''))));
             if (mine.length) {
               const bt = balcony ? balconyFor(unit, drop) : null;
-              const g = { cx, cz, ux, uz, nx, nz, base, rot, w, balcony, ud, sgn: ux * nz - uz * nx >= 0 ? 1 : -1, Wsrc: bt ? +bt.width || 14 : Math.max(8, w + 1.2), Dsrc: balcony ? (bt && +bt.depth) || 6 : 0 };
+              const g = { cx: cx + ux * bA, cz: cz + uz * bA, ux, uz, nx, nz, base, rot, w: bW, balcony, ud, sgn: ux * nz - uz * nx >= 0 ? 1 : -1, Wsrc: bt ? +bt.width || 14 : Math.max(8, w + 1.2), Dsrc: balcony ? (bt && +bt.depth) || 6 : 0 };
               const loose = mine.filter(r => !(r.pos && r.pos.p));
               mine.forEach(r => { drawnRep.add(r.id); repairMark(r, loose.indexOf(r), loose.length, g); });
             }

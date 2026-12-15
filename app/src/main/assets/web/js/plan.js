@@ -20,6 +20,23 @@ export const DROPS = {
 };
 
 
+// fg-56 from Daniel's photos of the west wall (12/15): Drop 1 (stack 6) and Drop 2 (stack 7) are the only balconies on that side. Each
+// balcony sits at a building corner (Drop 1 at the north end, Drop 2 at the south end); on its inner side comes the unit's window column,
+// then the stair tower between the two drops. corner = which end the corner is at, as seen from outside ('L' | 'R').
+export const DROP_ENDS = { 1: { corner: 'L' }, 2: { corner: 'R' } };
+/** What is beside a drop's balcony, as seen from outside: [left, right], each 'bal' (another balcony), 'corner' or 'win' (a wall with windows). */
+export function dropSides(drop) {
+  const e = DROP_ENDS[drop];
+  return !e ? ['bal', 'bal'] : e.corner === 'L' ? ['corner', 'win'] : ['win', 'corner'];
+}
+/** A corner-balcony drop along its wall: middles (feet from the middle of the drop, along +u) and widths of the balcony, the window column
+ *  and the stair tower. sgn = which way +u runs seen from outside (1 = to the right). */
+export function dropLayout(drop, len, sgn) {
+  const e = DROP_ENDS[drop]; if (!e) return null;
+  const c = e.corner === 'L' ? -sgn : sgn, bl = Math.round(len * .64 * 2) / 2, wl = 7, sl = Math.max(0, len - bl - wl);
+  return { c, bal: { a: c * (len / 2 - bl / 2), w: bl }, win: { a: c * (len / 2 - bl - wl / 2), w: wl }, stair: { a: c * (len / 2 - bl - wl - sl / 2), w: sl } };
+}
+
 export function inside(pt, poly) {
   let c = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {

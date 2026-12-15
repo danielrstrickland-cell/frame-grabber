@@ -288,6 +288,11 @@ Read this first and open only the files the task touches.
 - 12/11 Quick look: `Soft.quick` (`-skip_frame nokey`, 720p, `-fps_mode vfr`, AAC; tested ~9x faster than a full copy on a 4K HLG sample),
   `Clips.proxy` mode 'quick', editor player `copyQuick` first for HDR / hwPlays=false videos with no full copy (`fullCopy()` in cloud.js
   ignores it); never remembered as the winner nor set as `v.proxy`.
+- 12/15 West wall (Daniel's photos): Drops 1 (stack 6) and 2 (stack 7) are the only balconies there, each at a building corner, then the
+  unit's window column, then the stair tower between them. `plan.js` `DROP_ENDS` / `dropSides(drop)` / `dropLayout(drop, len, sgn)`.
+  Close-up: `modelOpts(..., { sides })` -> `o.nb` ('bb' default; 'c' corner = slab ends, side wall runs back; 'w' = window column + stair
+  tower; `optsKey` adds `_nb` only when not 'bb' so old bakes stay valid). Building: balcony part shifted to the corner (`bA`, `bW`;
+  repairs and facade light follow; `tref.lone` = no neighbour balconies in the facade bake).
 - Troubleshooting log: `logEvent()` (state.js) keeps the last 400 events (player attempts, sync, JS errors) and
   copies them to Drive `App sync/Frame Grabber log.txt`. Read that file to diagnose problems on the tablet.
 
